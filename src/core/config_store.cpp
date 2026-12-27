@@ -146,6 +146,10 @@ bool AppConfig::load(const std::filesystem::path& path) {
     variantIndex = std::max(0, ini.getInt("app", "variant_index", variantIndex));
     float s = ini.getFloat("app", "size_scale", sizeScale);
     if (s >= 0.4f && s <= 2.5f) sizeScale = s;
+    float ox = ini.getFloat("app", "offset_x", offsetX);
+    float oy = ini.getFloat("app", "offset_y", offsetY);
+    if (ox >= -240.0f && ox <= 240.0f) offsetX = ox;
+    if (oy >= -240.0f && oy <= 240.0f) offsetY = oy;
     int pm = ini.getInt("app", "pointer_mode", static_cast<int>(pointerMode));
     if (pm >= 0 && pm <= 2) pointerMode = static_cast<PointerMode>(pm);
     int fps = ini.getInt("app", "target_fps", targetFps);
@@ -162,6 +166,8 @@ bool AppConfig::save(const std::filesystem::path& path) const {
     ini.setString("app", "theme_id", themeId);
     ini.setInt("app", "variant_index", variantIndex);
     ini.setFloat("app", "size_scale", sizeScale);
+    ini.setFloat("app", "offset_x", offsetX);
+    ini.setFloat("app", "offset_y", offsetY);
     ini.setInt("app", "pointer_mode", static_cast<int>(pointerMode));
     ini.setInt("app", "target_fps", targetFps);
     ini.setBool("app", "keep_system_cursor", pointerMode == PointerMode::KeepSystem);

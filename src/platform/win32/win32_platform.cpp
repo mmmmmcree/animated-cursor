@@ -5,6 +5,7 @@
 #include "themes/register_themes.h"
 #include "win32_cursor_guard.h"
 #include "win32_overlay.h"
+#include "win32_settings_window.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -46,7 +47,9 @@ double steadySeconds() {
 
 constexpr UINT kTrayMsg = WM_APP + 10;
 constexpr int kHotkeyPause = 1001;
+constexpr int kHotkeySettings = 1002;
 constexpr const wchar_t* kHostClass = L"AnimatedCursor.Win32Host";
+constexpr UINT kCmdOpenSettings = 900;
 constexpr UINT kCmdThemeBase = 1000;
 constexpr UINT kCmdVariantBase = 2000;
 constexpr UINT kCmdSizeSmall = 3001;
@@ -182,6 +185,7 @@ struct Win32App {
     win32::Win32Overlay charOverlay;
     win32::Win32Overlay propOverlay;
     win32::Win32CursorGuard guard;
+    win32::Win32SettingsWindow settingsWin;
     Win32InputState input;
     HWND hwnd = nullptr;
     HANDLE timer = nullptr;
@@ -227,6 +231,8 @@ struct Win32App {
         auto add = [&](HMENU m, UINT id, const std::wstring& s, bool chk = false) {
             AppendMenuW(m, MF_STRING | (chk ? MF_CHECKED : 0), id, s.c_str());
         };
+        add(menu, kCmdOpenSettings, L"打开设置面板 (ImGui)...");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         const auto& entries = ctrl.registry().entries();
         HMENU tSub = CreatePopupMenu();
         for (size_t i = 0; i < entries.size(); ++i) {
@@ -275,7 +281,9 @@ struct Win32App {
         DestroyMenu(menu);
         PostMessageW(hwnd, WM_NULL, 0, 0);
 
-        if (cmd >= kCmdThemeBase && cmd < kCmdThemeBase + entries.size()) {
+        if (cmd == kCmdOpenSettings) {
+            settingsWin.show();
+        } else if (cmd >= kCmdThemeBase && cmd < kCmdThemeBase + entries.size()) {
             ctrl.activateTheme(entries[cmd - kCmdThemeBase].meta.id, 0);
             guard.setAccentColor(ctrl.activeMeta().accentColor);
             if (!ctrl.config().paused) guard.applyPointerMode(ctrl.config().pointerMode, false);
@@ -324,8 +332,10 @@ struct Win32App {
                 return 0;
             }
             if (msg == WM_HOTKEY && wp == kHotkeyPause) { self->togglePause(); return 0; }
+            if (msg == WM_HOTKEY && wp == kHotkeySettings) { self->settingsWin.toggle(); return 0; }
             if (msg == kTrayMsg) {
                 if (lp == WM_RBUTTONUP) self->showMenu();
+                else if (lp == WM_LBUTTONUP) self->settingsWin.show();
                 else if (lp == WM_LBUTTONDBLCLK) self->togglePause();
                 return 0;
             }
@@ -342,7 +352,10 @@ struct Win32App {
 
     ~Win32App() {
         guard.restore();
-        if (hwnd) UnregisterHotKey(hwnd, kHotkeyPause);
+        if (hwnd) {
+            UnregisterHotKey(hwnd, kHotkeyPause);
+            UnregisterHotKey(hwnd, kHotkeySettings);
+        }
         if (tray.hWnd) Shell_NotifyIconW(NIM_DELETE, &tray);
         if (trayIcon) DestroyIcon(trayIcon);
         if (timer) CloseHandle(timer);
@@ -481,6 +494,9 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
         RAWINPUTDEVICE dev{0x01, 0x02, RIDEV_INPUTSINK, app.hwnd};
         RegisterRawInputDevices(&dev, 1, sizeof(dev));
         RegisterHotKey(app.hwnd, kHotkeyPause, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'P');
+        RegisterHotKey(app.hwnd, kHotkeySettings, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'S');
+        app.settingsWin.init(inst);
+        if (opts.openSettings) app.settingsWin.show();
 
         app.tray.cbSize = sizeof(app.tray);
         app.tray.hWnd = app.hwnd;
@@ -508,6 +524,34 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
             if (app.quit) break;
 
             double now = steadySeconds();
+            if (app.settingsWin.isVisible()) {
+                static double lastUiTick = steadySeconds() - 1.0 / 60.0;
+                double udt = clampf(static_cast<float>(now - lastUiTick), 0.008f, 0.05f);
+                if (now - lastUiTick >= 1.0 / 60.0) {
+                    auto uFlags = app.settingsWin.updateAndPresent(app.ctrl, udt);
+                    lastUiTick = now;
+                    if (uFlags.themeChanged || uFlags.reloadedThemes) {
+                        app.guard.setAccentColor(app.ctrl.activeMeta().accentColor);
+                        app.refreshIconAndTip();
+                        app.dirty = true;
+                    }
+                    if (uFlags.pointerModeChanged && !app.ctrl.config().paused) {
+                        app.guard.applyPointerMode(app.ctrl.config().pointerMode, false);
+                    }
+                    if (uFlags.pauseToggled) {
+                        app.input.reset();
+                        if (app.ctrl.config().paused) {
+                            app.guard.restore();
+                            app.charOverlay.hide();
+                            app.propOverlay.hide();
+                        } else {
+                            app.guard.applyPointerMode(app.ctrl.config().pointerMode, false);
+                            app.dirty = true;
+                        }
+                        app.refreshIconAndTip();
+                    }
+                }
+            }
             if (!app.ctrl.config().paused) {
                 double minInt = 1.0 / static_cast<double>(std::max(30, app.ctrl.config().targetFps));
                 if (app.dirty) { deadline = std::min(deadline, lastTick + minInt); app.dirty = false; }
@@ -538,13 +582,21 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
                     }
                 }
                 if (armed != deadline) {
+                    double waitSec = app.settingsWin.isVisible()
+                        ? std::min(1.0 / 60.0, std::max(0.0005, deadline - steadySeconds()))
+                        : std::max(0.0005, deadline - steadySeconds());
                     LARGE_INTEGER due{};
-                    due.QuadPart = -static_cast<LONGLONG>(std::ceil(std::max(0.0005, deadline - steadySeconds()) * 1e7));
+                    due.QuadPart = -static_cast<LONGLONG>(std::ceil(waitSec * 1e7));
                     SetWaitableTimer(app.timer, &due, 0, nullptr, nullptr, FALSE);
                     armed = deadline;
                 }
             } else {
                 armed = -1.0;
+                if (app.settingsWin.isVisible()) {
+                    LARGE_INTEGER due{};
+                    due.QuadPart = -static_cast<LONGLONG>(166667);
+                    SetWaitableTimer(app.timer, &due, 0, nullptr, nullptr, FALSE);
+                }
             }
             DWORD res = MsgWaitForMultipleObjectsEx(waitCount, waits, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             if (res == WAIT_OBJECT_0) armed = -1.0;

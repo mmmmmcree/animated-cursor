@@ -16,6 +16,7 @@
 #include "core/math_utils.h"
 #include "platform/platform.h"
 #include "themes/register_themes.h"
+#include "ui/settings_panel.h"
 
 namespace ac::platform {
 
@@ -196,6 +197,8 @@ bool restoreSystemCursors() {
 @interface ACAppDelegate : NSObject <NSApplicationDelegate> {
 @public
     ac::AppController ctrl;
+    ac::ui::SettingsPanel settingsPanel;
+    NSWindow* settingsWin;
     NSStatusItem* statusItem;
     NSPanel* charPanel;
     NSPanel* propPanel;
@@ -247,6 +250,11 @@ bool restoreSystemCursors() {
 
 - (void)rebuildMenu {
     NSMenu* m = [[NSMenu alloc] init];
+
+    NSMenuItem* openCfg = [[NSMenuItem alloc] initWithTitle:@"打开设置面板 (ImGui)..." action:@selector(openSettingsPanel) keyEquivalent:@","];
+    openCfg.target = self;
+    [m addItem:openCfg];
+    [m addItem:[NSMenuItem separatorItem]];
 
     NSMenuItem* themeRoot = [[NSMenuItem alloc] initWithTitle:@"主题切换" action:nil keyEquivalent:@""];
     NSMenu* tSub = [[NSMenu alloc] init];
@@ -369,6 +377,23 @@ bool restoreSystemCursors() {
     }
     [self rebuildMenu];
 }
+- (void)openSettingsPanel {
+    if (!settingsWin) {
+        settingsPanel.init(790, 590);
+        settingsWin = [[NSWindow alloc]
+            initWithContentRect:NSMakeRect(220, 220, 790, 590)
+                      styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
+                        backing:NSBackingStoreBuffered
+                          defer:NO];
+        settingsWin.title = @"AnimatedCursor 设置面板 (Dear ImGui)";
+        settingsWin.releasedWhenClosed = NO;
+        settingsWin.contentView.wantsLayer = YES;
+        settingsWin.contentView.layer.contentsGravity = kCAGravityResize;
+    }
+    [settingsWin makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
 - (void)quitApp { [NSApp terminate:nil]; }
 
 - (void)handleEvent:(NSEvent*)e {
@@ -388,6 +413,30 @@ bool restoreSystemCursors() {
             if (remoteActive && ac::platform::steadySeconds() - lastRemoteTime > 0.5) remoteActive = false;
         }
     }
+    if (settingsWin && settingsWin.isVisible) {
+        NSPoint wp = settingsWin.mouseLocationOutsideOfEventStream;
+        NSRect cb = settingsWin.contentView.bounds;
+        settingsPanel.onMouseMove(static_cast<float>(wp.x), static_cast<float>(cb.size.height - wp.y));
+        settingsPanel.onMouseButton(0, (NSEvent.pressedMouseButtons & 1) != 0);
+        auto uFlags = settingsPanel.renderFrame(ctrl, dt);
+        if (uFlags.closeRequested) [settingsWin orderOut:nil];
+        if (uFlags.themeChanged || uFlags.reloadedThemes) { [self updateStatusIcon]; [self rebuildMenu]; }
+        if (uFlags.pointerModeChanged && ctrl.config().pointerMode == ac::PointerMode::KeepSystem) [self releaseCursor];
+        const auto& uc = settingsPanel.canvas();
+        NSData* copy = [NSData dataWithBytes:uc.data() length:uc.byteSize()];
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGDataProviderRef prov = CGDataProviderCreateWithCFData((__bridge CFDataRef)copy);
+        CGBitmapInfo info = static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+        CGImageRef cg = CGImageCreate(uc.width(), uc.height(), 8, 32, static_cast<size_t>(uc.width()) * 4, cs, info, prov, nullptr, false, kCGRenderingIntentDefault);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        settingsWin.contentView.layer.contents = (__bridge id)cg;
+        [CATransaction commit];
+        if (cg) CGImageRelease(cg);
+        if (prov) CGDataProviderRelease(prov);
+        if (cs) CGColorSpaceRelease(cs);
+    }
+
     if (ctrl.config().paused) return;
     double now = ac::platform::steadySeconds();
     switch (e.type) {
@@ -408,6 +457,30 @@ bool restoreSystemCursors() {
 }
 
 - (void)tick {
+    if (settingsWin && settingsWin.isVisible) {
+        NSPoint wp = settingsWin.mouseLocationOutsideOfEventStream;
+        NSRect cb = settingsWin.contentView.bounds;
+        settingsPanel.onMouseMove(static_cast<float>(wp.x), static_cast<float>(cb.size.height - wp.y));
+        settingsPanel.onMouseButton(0, (NSEvent.pressedMouseButtons & 1) != 0);
+        auto uFlags = settingsPanel.renderFrame(ctrl, dt);
+        if (uFlags.closeRequested) [settingsWin orderOut:nil];
+        if (uFlags.themeChanged || uFlags.reloadedThemes) { [self updateStatusIcon]; [self rebuildMenu]; }
+        if (uFlags.pointerModeChanged && ctrl.config().pointerMode == ac::PointerMode::KeepSystem) [self releaseCursor];
+        const auto& uc = settingsPanel.canvas();
+        NSData* copy = [NSData dataWithBytes:uc.data() length:uc.byteSize()];
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGDataProviderRef prov = CGDataProviderCreateWithCFData((__bridge CFDataRef)copy);
+        CGBitmapInfo info = static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+        CGImageRef cg = CGImageCreate(uc.width(), uc.height(), 8, 32, static_cast<size_t>(uc.width()) * 4, cs, info, prov, nullptr, false, kCGRenderingIntentDefault);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        settingsWin.contentView.layer.contents = (__bridge id)cg;
+        [CATransaction commit];
+        if (cg) CGImageRelease(cg);
+        if (prov) CGDataProviderRelease(prov);
+        if (cs) CGColorSpaceRelease(cs);
+    }
+
     if (ctrl.config().paused) return;
     double now = ac::platform::steadySeconds();
     double dt = ac::clampf(static_cast<float>(now - lastTick), 0.001f, 0.1f);
@@ -523,6 +596,7 @@ bool restoreSystemCursors() {
     if (timer) { dispatch_source_cancel(timer); timer = nil; }
     if (globalMon) { [NSEvent removeMonitor:globalMon]; globalMon = nil; }
     if (localMon) { [NSEvent removeMonitor:localMon]; localMon = nil; }
+    settingsPanel.shutdown();
     [self releaseCursor];
 }
 
@@ -558,6 +632,9 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
         ACAppDelegate* del = [[ACAppDelegate alloc] init];
         if (!del->ctrl.init(cOpts)) return 1;
         app.delegate = del;
+        if (opts.openSettings) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [del openSettingsPanel]; });
+        }
         [app run];
     }
     return 0;

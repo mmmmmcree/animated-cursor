@@ -53,6 +53,7 @@ public:
 
     void setVariant(int index) override;
     void setScale(float scale) override;
+    void setOffset(Vec2 offset) override { offset_ = offset; }
     void setStripCornerBadge(bool enabled) override;
     void onMonitorChanged(const RectI& area, float dpiScale, Vec2 cursorPos) override;
 
@@ -101,6 +102,7 @@ private:
     PngDecodeFn pngDecoder_;
     int variantIndex_ = 0;
     float scale_ = 1.0f;
+    Vec2 offset_{92.0f, 98.0f};
     bool stripCornerBadge_ = true;
 
     std::vector<SpriteClip> variantIdleClips_;

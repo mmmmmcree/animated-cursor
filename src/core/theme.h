@@ -25,6 +25,7 @@ struct ThemeMetadata {
 struct ThemeRuntimeOptions {
     int variantIndex = 0;
     float scale = 1.0f;
+    Vec2 offset{92.0f, 98.0f};
     bool stripCornerBadge = true;
     std::filesystem::path packDir;
     PngDecodeFn pngDecoder;
@@ -39,6 +40,7 @@ public:
 
     virtual void setVariant(int index) = 0;
     virtual void setScale(float scale) = 0;
+    virtual void setOffset(Vec2 offset) { (void)offset; }
     virtual void setStripCornerBadge(bool enabled) { (void)enabled; }
     virtual void onMonitorChanged(const RectI& area, float dpiScale, Vec2 cursorPos) = 0;
 

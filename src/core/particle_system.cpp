@@ -38,7 +38,7 @@ void ParticleSystem::update(double dt) {
             p.active = false;
             continue;
         }
-        if (p.type != ParticleType::ClickRing) {
+        if (p.type != ParticleType::ClickRing && p.type != ParticleType::TelepathyWave) {
             p.vel.y += p.gravity * fdt;
             if (p.drag > 0.0f) {
                 float d = std::exp(-p.drag * fdt);
@@ -186,6 +186,82 @@ void ParticleSystem::spawnSpeedLine(Vec2 origin, Vec2 vel, float length, ColorF 
     ++aliveCount_;
 }
 
+void ParticleSystem::spawnTelepathyWave(Vec2 origin, float startRadius, float endRadius, ColorF color) {
+    Particle* p = alloc();
+    p->type = ParticleType::TelepathyWave;
+    p->pos = origin;
+    p->vel = {startRadius, endRadius};
+    p->lifetime = 0.56f;
+    p->size = 2.4f;
+    p->color = color;
+    ++aliveCount_;
+}
+
+void ParticleSystem::spawnMusicNote(Vec2 origin, Vec2 vel, float size, ColorF color) {
+    Particle* p = alloc();
+    p->type = ParticleType::MusicNote;
+    p->pos = origin;
+    p->vel = vel;
+    p->gravity = -22.0f;
+    p->drag = 0.9f;
+    p->size = size;
+    p->rotation = rng_.range(-0.22f, 0.22f);
+    p->rotVel = rng_.range(-1.2f, 1.2f);
+    p->lifetime = 1.05f;
+    p->color = color;
+    ++aliveCount_;
+}
+
+void ParticleSystem::burstPlasma(Vec2 origin, Vec2 dir, int count, float speed, float size) {
+    float baseAng = (length2(dir) > 0.01f) ? std::atan2(dir.y, dir.x) : -kPi * 0.5f;
+    for (int i = 0; i < count; ++i) {
+        Particle* p = alloc();
+        float ang = baseAng + rng_.range(-0.75f, 0.75f);
+        float spd = speed * rng_.range(0.55f, 1.35f);
+        p->type = ParticleType::PlasmaSpark;
+        p->pos = origin;
+        p->vel = {std::cos(ang) * spd, std::sin(ang) * spd};
+        p->gravity = 0.0f;
+        p->drag = 3.2f;
+        p->size = size * rng_.range(0.7f, 1.35f);
+        p->lifetime = rng_.range(0.28f, 0.52f);
+        p->color = (i % 2 == 0) ? ColorF::fromHex(0xB86BFF, 1.0f) : ColorF::fromHex(0x63E6FF, 1.0f);
+    }
+    ++aliveCount_;
+}
+
+void ParticleSystem::spawnSmokePuff(Vec2 origin, Vec2 vel, float size, ColorF color) {
+    Particle* p = alloc();
+    p->type = ParticleType::SmokePuff;
+    p->pos = origin;
+    p->vel = vel;
+    p->gravity = -14.0f;
+    p->drag = 1.4f;
+    p->size = size;
+    p->lifetime = 1.15f;
+    p->color = color;
+    ++aliveCount_;
+}
+
+void ParticleSystem::spawnPeanutCrumbs(Vec2 origin, int count, float speed, float size) {
+    for (int i = 0; i < count; ++i) {
+        Particle* p = alloc();
+        float ang = rng_.range(-kPi * 0.9f, -kPi * 0.1f);
+        float spd = speed * rng_.range(0.5f, 1.2f);
+        p->type = ParticleType::PeanutCrumb;
+        p->pos = origin;
+        p->vel = {std::cos(ang) * spd, std::sin(ang) * spd};
+        p->gravity = 240.0f;
+        p->drag = 1.0f;
+        p->size = size * rng_.range(0.7f, 1.25f);
+        p->rotation = rng_.range(0.0f, kTau);
+        p->rotVel = rng_.range(-6.0f, 6.0f);
+        p->lifetime = rng_.range(0.35f, 0.6f);
+        p->color = (i % 2 == 0) ? ColorF::fromHex(0xE8B978, 1.0f) : ColorF::fromHex(0xC98D46, 1.0f);
+    }
+    ++aliveCount_;
+}
+
 void ParticleSystem::render(Canvas2D& canvas) const {
     if (aliveCount_ == 0) return;
 
@@ -201,7 +277,7 @@ void ParticleSystem::render(Canvas2D& canvas) const {
 
         canvas.pushTransform();
         canvas.concatTransform(Mat2D::translate(p.pos.x, p.pos.y));
-        if (p.type != ParticleType::ClickRing && std::abs(p.rotation) > 1e-4f) {
+        if (p.type != ParticleType::ClickRing && p.type != ParticleType::TelepathyWave && std::abs(p.rotation) > 1e-4f) {
             canvas.concatTransform(Mat2D::rotate(p.rotation));
         }
 
@@ -276,6 +352,36 @@ void ParticleSystem::render(Canvas2D& canvas) const {
         }
         case ParticleType::SpeedLine: {
             canvas.drawLine({-s * 0.5f, 0}, {s * 0.5f, 0}, 2.2f, col);
+            break;
+        }
+        case ParticleType::TelepathyWave: {
+            float r = lerpf(p.vel.x, p.vel.y, smoothstep(0.0f, 1.0f, t));
+            canvas.strokeCircle({0, 0}, r, p.size * (1.0f - t * 0.55f), col);
+            break;
+        }
+        case ParticleType::MusicNote: {
+            canvas.fillEllipse({-s * 0.22f, s * 0.34f}, s * 0.34f, s * 0.24f, col);
+            canvas.drawLine({s * 0.08f, s * 0.28f}, {s * 0.08f, -s * 0.56f}, std::max(1.8f, s * 0.16f), col);
+            canvas.drawCubicBezier(
+                {s * 0.08f, -s * 0.56f},
+                {s * 0.56f, -s * 0.44f},
+                {s * 0.58f, -s * 0.06f},
+                {s * 0.30f, s * 0.02f},
+                std::max(1.8f, s * 0.16f), col, 8);
+            break;
+        }
+        case ParticleType::PlasmaSpark: {
+            canvas.fillCircle({0, 0}, s * 1.15f, col.withAlpha(alpha * 0.42f));
+            canvas.fillCircle({0, 0}, s * 0.55f, ColorF{0.92f, 0.98f, 1.0f, alpha});
+            break;
+        }
+        case ParticleType::SmokePuff: {
+            float grow = 0.7f + t * 0.9f;
+            canvas.fillCircle({0, 0}, p.size * grow, p.color.withAlpha(p.color.a * (1.0f - t)));
+            break;
+        }
+        case ParticleType::PeanutCrumb: {
+            canvas.fillEllipse({0, 0}, s * 0.55f, s * 0.42f, col);
             break;
         }
         }

@@ -1,4 +1,5 @@
 #include "core/ani_loader.h"
+#include "core/app_controller.h"
 #include "core/canvas2d.h"
 #include "core/config_store.h"
 #include "core/math_utils.h"
@@ -6,6 +7,7 @@
 #include "core/types.h"
 #include "platform/platform.h"
 #include "themes/register_themes.h"
+#include "ui/settings_panel.h"
 #include <cmath>
 #include <filesystem>
 #include <iomanip>
@@ -47,9 +49,11 @@ void testSprings() {
 void testConfigStore() {
     auto tmp = std::filesystem::temp_directory_path() / "animated_cursor_test_cfg.ini";
     AppConfig a;
-    a.themeId = "cat";
+    a.themeId = "toothless";
     a.variantIndex = 1;
-    a.sizeScale = 1.35f;
+    a.sizeScale = 1.25f;
+    a.offsetX = 110.0f;
+    a.offsetY = 105.0f;
     a.pointerMode = PointerMode::MiniArrow;
     a.targetFps = 120;
     a.stripCornerBadge = false;
@@ -57,9 +61,11 @@ void testConfigStore() {
 
     AppConfig b;
     EXPECT(b.load(tmp));
-    EXPECT(b.themeId == "cat");
+    EXPECT(b.themeId == "toothless");
     EXPECT(b.variantIndex == 1);
-    EXPECT(std::abs(b.sizeScale - 1.35f) < 0.01f);
+    EXPECT(std::abs(b.sizeScale - 1.25f) < 0.01f);
+    EXPECT(std::abs(b.offsetX - 110.0f) < 0.1f);
+    EXPECT(std::abs(b.offsetY - 105.0f) < 0.1f);
     EXPECT(b.pointerMode == PointerMode::MiniArrow);
     EXPECT(b.targetFps == 120);
     EXPECT(b.stripCornerBadge == false);
@@ -131,15 +137,18 @@ void testThemesAndRender() {
     ThemeRegistry reg;
     registerAllThemes(reg);
     EXPECT(reg.findById("anya") != nullptr);
+    EXPECT(reg.findById("toothless") != nullptr);
     EXPECT(reg.findById("cat") != nullptr);
     EXPECT(reg.findById("slime") != nullptr);
 
-    if (const auto* e = reg.findById("anya")) EXPECT(e->meta.variants.size() == 3);
+    if (const auto* e = reg.findById("anya")) EXPECT(e->meta.variants.size() == 5);
+    if (const auto* e = reg.findById("toothless")) EXPECT(e->meta.variants.size() == 2);
     if (const auto* e = reg.findById("cat")) EXPECT(e->meta.variants.size() == 2);
     if (const auto* e = reg.findById("slime")) EXPECT(e->meta.variants.size() == 3);
 
     Canvas2D cChar, cProp;
-    auto renderSnap = [&](const char* label, const char* themeId, int variant, bool triggerClick, bool dragging,
+    auto renderSnap = [&](const char* label, const char* themeId, int variant,
+                          int actionKind, // 0=normal/left, 1=right/smug/dance, 2=drag, 3=shake
                           const char* charPng, const char* propPng) {
         std::filesystem::path packDir;
         auto theme = reg.createTheme(themeId, &packDir);
@@ -149,6 +158,7 @@ void testThemesAndRender() {
         ThemeRuntimeOptions rOpts{};
         rOpts.variantIndex = variant;
         rOpts.scale = 1.0f;
+        rOpts.offset = {92.0f, 98.0f};
         rOpts.stripCornerBadge = true;
         rOpts.packDir = packDir;
         rOpts.pngDecoder = platform::decodePngBytes;
@@ -165,14 +175,23 @@ void testThemesAndRender() {
             snap.speed = 600.0f;
             snap.dpiScale = 1.0f;
             snap.time = t;
-            snap.dragging = dragging;
-            snap.leftClicked = (triggerClick && i == 10);
+            snap.dragging = (actionKind == 2);
+            snap.leftClicked = (actionKind == 0 && i == 10);
+            snap.rightClicked = (actionKind == 1 && i == 8);
+            snap.shakeTriggered = (actionKind == 3 && i == 8);
             snap.clickCombo = 2;
             theme->update(snap, 1.0 / 60.0);
         }
 
         auto creq = theme->characterLayerRequest();
         EXPECT(creq.visible && creq.width > 0 && creq.height > 0);
+        // Verify default lower-right offset keeps character away from cursor!
+        if (actionKind != 2) {
+            float centerX = creq.screenX + creq.width * 0.5f;
+            float anchorY = creq.screenY + creq.height * 0.72f;
+            EXPECT(centerX > 500.0f + 17 * 10.0f);
+            EXPECT(anchorY > 500.0f + 20.0f);
+        }
         cChar.resize(creq.width, creq.height);
         theme->renderCharacter(cChar, 1.0f);
         EXPECT(cChar.hasAnyOpaquePixel());
@@ -191,12 +210,34 @@ void testThemesAndRender() {
         }
     };
 
-    renderSnap("anya_happy", "anya", 0, true, false, "test_anya_happy.png", nullptr);
-    renderSnap("anya_peanut", "anya", 1, false, true, "test_anya_peanut.png", "test_anya_prop.png");
-    renderSnap("cat", "cat", 0, true, true, "test_cat.png", "test_cat_yarn.png");
-    renderSnap("slime", "slime", 0, true, true, "test_slime.png", "test_slime_orb.png");
+    renderSnap("anya_live_waku", "anya", 0, 0, "test_anya_live_waku.png", nullptr);
+    renderSnap("anya_live_smug", "anya", 0, 1, "test_anya_live_smug.png", nullptr);
+    renderSnap("anya_live_peanut", "anya", 0, 2, "test_anya_live_peanut.png", "test_anya_live_peanut_prop.png");
+    renderSnap("anya_live_shock", "anya", 0, 3, "test_anya_live_shock.png", nullptr);
+    renderSnap("anya_pixel_classic", "anya", 2, 0, "test_anya_pixel_classic.png", nullptr);
 
-    // Verify themed icon PNG export too.
+    renderSnap("toothless_night", "toothless", 0, 2, "test_toothless_night.png", "test_toothless_plasma.png");
+    renderSnap("toothless_dance", "toothless", 0, 1, "test_toothless_dance.png", nullptr);
+    renderSnap("toothless_light", "toothless", 1, 0, "test_toothless_light.png", nullptr);
+
+    renderSnap("cat", "cat", 0, 2, "test_cat.png", "test_cat_yarn.png");
+    renderSnap("slime", "slime", 0, 2, "test_slime.png", "test_slime_orb.png");
+
+    // Offscreen Dear ImGui Settings Panel render test!
+    ControllerOptions cOpts{};
+    cOpts.pngDecoder = platform::decodePngBytes;
+    cOpts.registerThemesFn = registerAllThemes;
+    AppController ctrl;
+    EXPECT(ctrl.init(cOpts));
+    ui::SettingsPanel panel;
+    EXPECT(panel.init(790, 590));
+    for (int i = 0; i < 6; ++i) panel.renderFrame(ctrl, 1.0 / 60.0);
+    EXPECT(panel.canvas().hasAnyOpaquePixel());
+    EXPECT(panel.canvas().savePng("test_settings_ui.png"));
+    printCanvasReport("settings_ui", panel.canvas());
+    std::cout << "[INFO] settings_ui cjk_font=" << (panel.hasCjkFont() ? "yes" : "fallback") << "\n";
+    panel.shutdown();
+
     auto iconPx = Canvas2D::renderIconPixels(128, ColorF::fromHex(0xFF8FAB));
     EXPECT(Canvas2D::writePngFromPbgra("test_icon_128.png", 128, 128, iconPx.data()));
     std::cout << "[PASS] testThemesAndRender\n";

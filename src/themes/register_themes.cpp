@@ -1,9 +1,11 @@
 #include "register_themes.h"
 
 #include "ani_anime/ani_anime_theme.h"
+#include "anya/anya_theme.h"
 #include "cat/cat_theme.h"
 #include "platform/platform.h"
 #include "slime/slime_theme.h"
+#include "toothless/toothless_theme.h"
 #include <memory>
 
 namespace ac {
@@ -19,6 +21,18 @@ void registerAllThemes(ThemeRegistry& registry) {
             return std::make_unique<AniAnimeTheme>(std::move(spec));
         });
 
+    {
+        AnyaTheme probe;
+        registry.registerBuiltin(probe.metadata(), []() {
+            return std::make_unique<AnyaTheme>();
+        });
+    }
+    {
+        ToothlessTheme probe;
+        registry.registerBuiltin(probe.metadata(), []() {
+            return std::make_unique<ToothlessTheme>();
+        });
+    }
     {
         CatTheme probe;
         registry.registerBuiltin(probe.metadata(), []() {

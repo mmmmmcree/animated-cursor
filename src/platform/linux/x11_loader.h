@@ -117,10 +117,59 @@ struct XErrorEvent {
     unsigned char minor_code;
 };
 
+struct XButtonEvent {
+    int type;
+    unsigned long serial;
+    Bool send_event;
+    Display* display;
+    Window window;
+    Window root;
+    Window subwindow;
+    unsigned long time;
+    int x, y;
+    int x_root, y_root;
+    unsigned int state;
+    unsigned int button;
+    Bool same_screen;
+};
+
+struct XMotionEvent {
+    int type;
+    unsigned long serial;
+    Bool send_event;
+    Display* display;
+    Window window;
+    Window root;
+    Window subwindow;
+    unsigned long time;
+    int x, y;
+    int x_root, y_root;
+    unsigned int state;
+    char is_hint;
+    Bool same_screen;
+};
+
+struct XConfigureEvent {
+    int type;
+    unsigned long serial;
+    Bool send_event;
+    Display* display;
+    Window event;
+    Window window;
+    int x, y;
+    int width, height;
+    int border_width;
+    Window above;
+    Bool override_redirect;
+};
+
 struct XEvent {
     union {
         int type;
         XKeyEvent xkey;
+        XButtonEvent xbutton;
+        XMotionEvent xmotion;
+        XConfigureEvent xconfigure;
         long pad[24];
     };
 };
@@ -144,6 +193,15 @@ constexpr unsigned long kButton3Mask = 1U << 10;
 constexpr unsigned int kControlMask = 1U << 2;
 constexpr unsigned int kMod1Mask = 1U << 3;
 constexpr int kKeyPress = 2;
+constexpr int kButtonPress = 4;
+constexpr int kButtonRelease = 5;
+constexpr int kMotionNotify = 6;
+constexpr int kConfigureNotify = 22;
+constexpr int kClientMessage = 33;
+constexpr long kButtonPressMask = 1L << 2;
+constexpr long kButtonReleaseMask = 1L << 3;
+constexpr long kPointerMotionMask = 1L << 6;
+constexpr long kStructureNotifyMask = 1L << 17;
 constexpr int kGrabModeAsync = 1;
 
 struct X11Api {
@@ -189,6 +247,11 @@ struct X11Api {
     int (*XFreeCursor)(Display*, Cursor) = nullptr;
     int (*XDefineCursor)(Display*, Window, Cursor) = nullptr;
     int (*XUndefineCursor)(Display*, Window) = nullptr;
+    int (*XStoreName)(Display*, Window, const char*) = nullptr;
+    int (*XSelectInput)(Display*, Window, long) = nullptr;
+    Status (*XSetWMProtocols)(Display*, Window, Atom*, int) = nullptr;
+    Window (*XCreateSimpleWindow)(Display*, Window, int, int, unsigned int, unsigned int,
+                                  unsigned int, unsigned long, unsigned long) = nullptr;
 
     // Xfixes
     XserverRegion (*XFixesCreateRegion)(Display*, XRectangle*, int) = nullptr;

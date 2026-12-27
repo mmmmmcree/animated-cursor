@@ -44,7 +44,7 @@ void ThemeRegistry::scanExternalDirectory(const std::filesystem::path& themesDir
     for (const auto& ini : iniFiles) {
         ThemeMetadata meta;
         auto probe = packLoader_(ini, meta);
-        if (!probe || meta.id.empty()) continue;
+        if (!probe || meta.id.empty() || meta.id == "anya") continue;
 
         auto loaderCopy = packLoader_;
         ThemeEntry te;

@@ -54,6 +54,7 @@ bool AppController::activateTheme(const std::string& themeId, int variantIndex) 
     ThemeRuntimeOptions rOpts{};
     rOpts.variantIndex = variantIndex;
     rOpts.scale = config_.sizeScale;
+    rOpts.offset = {config_.offsetX, config_.offsetY};
     rOpts.stripCornerBadge = config_.stripCornerBadge;
     rOpts.packDir = packDir;
     rOpts.pngDecoder = opts_.pngDecoder;
@@ -66,6 +67,7 @@ bool AppController::activateTheme(const std::string& themeId, int variantIndex) 
     int maxVar = static_cast<int>(activeMeta_.variants.size()) - 1;
     config_.variantIndex = (maxVar >= 0) ? std::clamp(variantIndex, 0, maxVar) : 0;
     activeTheme_->setVariant(config_.variantIndex);
+    activeTheme_->setOffset({config_.offsetX, config_.offsetY});
     if (!opts_.configPath.empty()) config_.save(opts_.configPath);
     return true;
 }
@@ -97,6 +99,30 @@ void AppController::setVariant(int index) {
 void AppController::setScale(float scale) {
     config_.sizeScale = clampf(scale, 0.4f, 2.5f);
     if (activeTheme_) activeTheme_->setScale(config_.sizeScale);
+    if (!opts_.configPath.empty()) config_.save(opts_.configPath);
+}
+
+void AppController::setOffset(Vec2 offset) {
+    config_.offsetX = clampf(offset.x, -240.0f, 240.0f);
+    config_.offsetY = clampf(offset.y, -240.0f, 240.0f);
+    if (activeTheme_) activeTheme_->setOffset({config_.offsetX, config_.offsetY});
+    if (!opts_.configPath.empty()) config_.save(opts_.configPath);
+}
+
+void AppController::resetDefaults() {
+    config_.sizeScale = 1.0f;
+    config_.offsetX = 92.0f;
+    config_.offsetY = 98.0f;
+    config_.pointerMode = PointerMode::AccentDot;
+    config_.keepSystemCursor = false;
+    config_.targetFps = 120;
+    config_.stripCornerBadge = true;
+    config_.paused = false;
+    if (activeTheme_) {
+        activeTheme_->setScale(config_.sizeScale);
+        activeTheme_->setOffset({config_.offsetX, config_.offsetY});
+        activeTheme_->setStripCornerBadge(config_.stripCornerBadge);
+    }
     if (!opts_.configPath.empty()) config_.save(opts_.configPath);
 }
 

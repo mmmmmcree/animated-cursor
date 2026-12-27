@@ -20,6 +20,7 @@ ac::platform::LaunchOptions parseArgs(const std::vector<std::string>& args) {
         else if (a == "--restore") opts.restore = true;
         else if (a == "--list-themes") opts.listThemes = true;
         else if (a == "--x11-smoke") opts.x11Smoke = true;
+        else if (a == "--settings") opts.openSettings = true;
         else if (a == "--theme" && i + 1 < args.size()) opts.themeOverride = args[++i];
         else if (a == "--variant" && i + 1 < args.size()) opts.variantOverride = std::atoi(args[++i].c_str());
         else if (a == "--fps" && i + 1 < args.size()) opts.fpsOverride = std::atoi(args[++i].c_str());

@@ -160,6 +160,7 @@ void AniAnimeTheme::loadAllClips() {
 bool AniAnimeTheme::initialize(const ThemeRuntimeOptions& opts) {
     pngDecoder_ = opts.pngDecoder;
     scale_ = clampf(opts.scale, 0.4f, 2.5f);
+    offset_ = opts.offset;
     stripCornerBadge_ = opts.stripCornerBadge;
     variantIndex_ = opts.variantIndex;
     loadAllClips();
@@ -230,7 +231,11 @@ void AniAnimeTheme::update(const InputSnapshot& input, double dt) {
         initializedPos_ = true;
     }
 
-    Vec2 target = input.cursorPos + Vec2{38.0f * s, input.dragging ? 56.0f * s : 68.0f * s};
+    Vec2 effOff = offset_ * s;
+    if (input.cursorPos.x + effOff.x > monitorRect_.right - 56.0f * s) effOff.x = -std::abs(effOff.x);
+    if (input.cursorPos.y + effOff.y > monitorRect_.bottom - 24.0f * s) effOff.y = -std::abs(effOff.y) * 0.65f;
+    Vec2 target = input.cursorPos + effOff;
+    if (input.dragging) target = input.cursorPos + Vec2{effOff.x * 0.72f, effOff.y * 0.72f};
     target.x = clampf(target.x, monitorRect_.left + 48.0f * s, monitorRect_.right - 48.0f * s);
     target.y = clampf(target.y, monitorRect_.top + 96.0f * s, monitorRect_.bottom - 18.0f * s);
 

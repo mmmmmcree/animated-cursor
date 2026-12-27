@@ -1,10 +1,17 @@
 # Zero-CMake Linux Makefile (builds directly in WSL Ubuntu without -dev packages!)
 CXX      ?= g++
-CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Isrc
+CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Isrc -Ithird_party/imgui
+IMGUI_FLAGS ?= -std=c++20 -O2 -w -Ithird_party/imgui
 LDFLAGS  ?= -ldl -lpthread
 
 OUT_DIR  := build-linux
 OBJ_DIR  := $(OUT_DIR)/obj
+
+IMGUI_SRCS := \
+	third_party/imgui/imgui.cpp \
+	third_party/imgui/imgui_draw.cpp \
+	third_party/imgui/imgui_tables.cpp \
+	third_party/imgui/imgui_widgets.cpp
 
 CORE_SRCS := \
 	src/core/canvas2d.cpp \
@@ -17,15 +24,21 @@ CORE_SRCS := \
 THEME_SRCS := \
 	src/themes/register_themes.cpp \
 	src/themes/ani_anime/ani_anime_theme.cpp \
+	src/themes/anya/anya_theme.cpp \
+	src/themes/toothless/toothless_theme.cpp \
 	src/themes/cat/cat_theme.cpp \
 	src/themes/slime/slime_theme.cpp
+
+UI_SRCS := \
+	src/ui/imgui_sw_renderer.cpp \
+	src/ui/settings_panel.cpp
 
 PLAT_SRCS := \
 	src/platform/linux/x11_loader.cpp \
 	src/platform/linux/linux_platform.cpp
 
-LIB_SRCS := $(CORE_SRCS) $(THEME_SRCS) $(PLAT_SRCS)
-LIB_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(LIB_SRCS))
+IMGUI_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(IMGUI_SRCS))
+LIB_OBJS   := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(CORE_SRCS) $(THEME_SRCS) $(UI_SRCS) $(PLAT_SRCS))
 
 APP_OBJ  := $(OBJ_DIR)/src/app/main.o
 TEST_OBJ := $(OBJ_DIR)/tests/core_tests.o
@@ -34,15 +47,19 @@ TEST_OBJ := $(OBJ_DIR)/tests/core_tests.o
 
 all: $(OUT_DIR)/AnimatedCursor $(OUT_DIR)/core_tests themes_copy
 
+$(OBJ_DIR)/third_party/imgui/%.o: third_party/imgui/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(IMGUI_FLAGS) -c $< -o $@
+
 $(OBJ_DIR)/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(OUT_DIR)/AnimatedCursor: $(LIB_OBJS) $(APP_OBJ)
+$(OUT_DIR)/AnimatedCursor: $(IMGUI_OBJS) $(LIB_OBJS) $(APP_OBJ)
 	@mkdir -p $(OUT_DIR)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
 
-$(OUT_DIR)/core_tests: $(LIB_OBJS) $(TEST_OBJ)
+$(OUT_DIR)/core_tests: $(IMGUI_OBJS) $(LIB_OBJS) $(TEST_OBJ)
 	@mkdir -p $(OUT_DIR)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
 

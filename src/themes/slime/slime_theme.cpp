@@ -36,6 +36,7 @@ ColorF SlimeTheme::darkColor() const {
 bool SlimeTheme::initialize(const ThemeRuntimeOptions& opts) {
     variantIndex_ = std::clamp(opts.variantIndex, 0, 2);
     scale_ = clampf(opts.scale, 0.4f, 2.5f);
+    offset_ = opts.offset;
     return true;
 }
 
@@ -66,7 +67,10 @@ void SlimeTheme::update(const InputSnapshot& input, double dt) {
         initializedPos_ = true;
     }
 
-    Vec2 target = input.cursorPos + Vec2{36.0f * s, 50.0f * s};
+    Vec2 effOff = offset_ * s;
+    if (input.cursorPos.x + effOff.x > monitorRect_.right - 64.0f * s) effOff.x = -std::abs(effOff.x);
+    if (input.cursorPos.y + effOff.y > monitorRect_.bottom - 28.0f * s) effOff.y = -std::abs(effOff.y) * 0.6f;
+    Vec2 target = input.cursorPos + (input.dragging ? effOff * 0.72f : effOff);
     target.x = clampf(target.x, monitorRect_.left + 44.0f * s, monitorRect_.right - 44.0f * s);
     target.y = clampf(target.y, monitorRect_.top + 64.0f * s, monitorRect_.bottom - 20.0f * s);
 

@@ -3,6 +3,7 @@
 #include "core/app_controller.h"
 #include "core/math_utils.h"
 #include "themes/register_themes.h"
+#include "ui/settings_panel.h"
 #include "x11_loader.h"
 
 #include <chrono>
@@ -290,16 +291,18 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
     std::signal(SIGUSR1, onSignal);
     std::signal(SIGUSR2, onSignal);
 
-    // Optional global hotkeys: Ctrl+Alt+P (pause), Ctrl+Alt+T (theme), Ctrl+Alt+V (variant)
-    unsigned char keyP = 0, keyT = 0, keyV = 0;
+    // Optional global hotkeys: Ctrl+Alt+P (pause), Ctrl+Alt+T (theme), Ctrl+Alt+V (variant), Ctrl+Alt+S (settings)
+    unsigned char keyP = 0, keyT = 0, keyV = 0, keyS = 0;
     if (!opts.x11Smoke && x.XKeysymToKeycode && x.XGrabKey) {
         keyP = x.XKeysymToKeycode(dpy, 'p');
         keyT = x.XKeysymToKeycode(dpy, 't');
         keyV = x.XKeysymToKeycode(dpy, 'v');
+        keyS = x.XKeysymToKeycode(dpy, 's');
         unsigned int mods = linux_x11::kControlMask | linux_x11::kMod1Mask;
         if (keyP) x.XGrabKey(dpy, keyP, mods, root, 0, linux_x11::kGrabModeAsync, linux_x11::kGrabModeAsync);
         if (keyT) x.XGrabKey(dpy, keyT, mods, root, 0, linux_x11::kGrabModeAsync, linux_x11::kGrabModeAsync);
         if (keyV) x.XGrabKey(dpy, keyV, mods, root, 0, linux_x11::kGrabModeAsync, linux_x11::kGrabModeAsync);
+        if (keyS) x.XGrabKey(dpy, keyS, mods, root, 0, linux_x11::kGrabModeAsync, linux_x11::kGrabModeAsync);
     }
 
     ctrl.onMonitorChanged(RectI{0, 0, screenW, screenH}, 1.0f, {screenW * 0.5f, screenH * 0.5f});
@@ -337,6 +340,32 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
         return (g_x11ErrorCount == 0) ? 0 : 1;
     }
 
+    // Optional native X11 Dear ImGui settings window
+    ui::SettingsPanel settingsPanel;
+    linux_x11::Window settingsWin = 0;
+    linux_x11::GC settingsGc = nullptr;
+    linux_x11::Atom wmDelete = x.XInternAtom ? x.XInternAtom(dpy, "WM_DELETE_WINDOW", 0) : 0;
+    bool settingsVisible = false;
+    auto toggleSettingsWin = [&]() {
+        if (!x.XCreateSimpleWindow || !x.XSelectInput) return;
+        if (!settingsWin) {
+            settingsWin = x.XCreateSimpleWindow(dpy, root, 220, 140, 790, 590, 0, 0, 0xFF1C1923UL);
+            if (!settingsWin) return;
+            if (x.XStoreName) x.XStoreName(dpy, settingsWin, "AnimatedCursor Settings (Dear ImGui)");
+            x.XSelectInput(dpy, settingsWin,
+                linux_x11::kButtonPressMask | linux_x11::kButtonReleaseMask |
+                linux_x11::kPointerMotionMask | linux_x11::kStructureNotifyMask);
+            if (x.XSetWMProtocols && wmDelete) x.XSetWMProtocols(dpy, settingsWin, &wmDelete, 1);
+            settingsGc = x.XCreateGC(dpy, settingsWin, 0, nullptr);
+            settingsPanel.init(790, 590);
+        }
+        settingsVisible = !settingsVisible;
+        if (settingsVisible) x.XMapWindow(dpy, settingsWin);
+        else x.XUnmapWindow(dpy, settingsWin);
+        x.XFlush(dpy);
+    };
+    if (opts.openSettings) toggleSettingsWin();
+
     // Live desktop event loop
     Vec2 lastPos{};
     bool hasPos = false;
@@ -362,6 +391,23 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
                     if (ev.xkey.keycode == keyP) { ctrl.togglePause(); if (ctrl.config().paused) { charWin.hide(); propWin.hide(); } }
                     else if (ev.xkey.keycode == keyT) ctrl.cycleTheme();
                     else if (ev.xkey.keycode == keyV) ctrl.cycleVariant();
+                    else if (ev.xkey.keycode == keyS) toggleSettingsWin();
+                } else if (settingsWin && ev.xbutton.window == settingsWin) {
+                    if (ev.type == linux_x11::kMotionNotify) {
+                        settingsPanel.onMouseMove(static_cast<float>(ev.xmotion.x), static_cast<float>(ev.xmotion.y));
+                    } else if (ev.type == linux_x11::kButtonPress || ev.type == linux_x11::kButtonRelease) {
+                        bool down = (ev.type == linux_x11::kButtonPress);
+                        if (ev.xbutton.button == 1) settingsPanel.onMouseButton(0, down);
+                        else if (ev.xbutton.button == 3) settingsPanel.onMouseButton(1, down);
+                        else if (ev.xbutton.button == 2) settingsPanel.onMouseButton(2, down);
+                        else if (down && ev.xbutton.button == 4) settingsPanel.onMouseWheel(0.0f, 1.0f);
+                        else if (down && ev.xbutton.button == 5) settingsPanel.onMouseWheel(0.0f, -1.0f);
+                    } else if (ev.type == linux_x11::kConfigureNotify) {
+                        settingsPanel.onResize(ev.xconfigure.width, ev.xconfigure.height);
+                    } else if (ev.type == linux_x11::kClientMessage) {
+                        settingsVisible = false;
+                        x.XUnmapWindow(dpy, settingsWin);
+                    }
                 }
             }
         }
@@ -369,6 +415,26 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
         double now = steadySeconds();
         double dt = clampf(static_cast<float>(now - lastTick), 0.001f, 0.1f);
         lastTick = now;
+
+        if (settingsVisible && settingsWin && settingsGc) {
+            auto uFlags = settingsPanel.renderFrame(ctrl, dt);
+            if (uFlags.closeRequested) {
+                settingsVisible = false;
+                x.XUnmapWindow(dpy, settingsWin);
+            } else {
+                const Canvas2D& uc = settingsPanel.canvas();
+                linux_x11::XImage* img = x.XCreateImage(
+                    dpy, vi.visual, 24, linux_x11::kZPixmap, 0,
+                    const_cast<char*>(reinterpret_cast<const char*>(uc.data())),
+                    static_cast<unsigned int>(uc.width()), static_cast<unsigned int>(uc.height()), 32, uc.stride());
+                if (img) {
+                    x.XPutImage(dpy, settingsWin, settingsGc, img, 0, 0, 0, 0,
+                                static_cast<unsigned int>(uc.width()), static_cast<unsigned int>(uc.height()));
+                    img->data = nullptr;
+                    if (img->f.destroy_image) img->f.destroy_image(img);
+                }
+            }
+        }
 
         double nextSleepSec = 0.03;
         if (!ctrl.config().paused) {
@@ -437,7 +503,11 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
         if (keyP) x.XUngrabKey(dpy, keyP, mods, root);
         if (keyT) x.XUngrabKey(dpy, keyT, mods, root);
         if (keyV) x.XUngrabKey(dpy, keyV, mods, root);
+        if (keyS) x.XUngrabKey(dpy, keyS, mods, root);
     }
+    if (settingsGc) x.XFreeGC(dpy, settingsGc);
+    if (settingsWin) x.XDestroyWindow(dpy, settingsWin);
+    settingsPanel.shutdown();
     charWin.destroy();
     propWin.destroy();
     if (x.XFreeColormap) x.XFreeColormap(dpy, cmap);

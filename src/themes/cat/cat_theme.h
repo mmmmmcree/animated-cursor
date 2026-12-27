@@ -14,6 +14,7 @@ public:
 
     void setVariant(int index) override;
     void setScale(float scale) override;
+    void setOffset(Vec2 offset) override { offset_ = offset; }
     void onMonitorChanged(const RectI& area, float dpiScale, Vec2 cursorPos) override;
 
     void update(const InputSnapshot& input, double dt) override;
@@ -30,6 +31,7 @@ private:
 
     int variantIndex_ = 0;
     float scale_ = 1.0f;
+    Vec2 offset_{92.0f, 98.0f};
     float dpiScale_ = 1.0f;
     RectI monitorRect_{0, 0, 1920, 1080};
     bool initializedPos_ = false;

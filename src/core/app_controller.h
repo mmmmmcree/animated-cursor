@@ -38,6 +38,8 @@ public:
 
     void setVariant(int index);
     void setScale(float scale);
+    void setOffset(Vec2 offset);
+    void resetDefaults();
     void setPointerMode(PointerMode mode);
     void setTargetFps(int fps);
     void setStripCornerBadge(bool enabled);
@@ -51,6 +53,7 @@ public:
     const ThemeMetadata& activeMeta() const { return activeMeta_; }
     const Canvas2D& charCanvas() const { return charCanvas_; }
     const Canvas2D& propCanvas() const { return propCanvas_; }
+    const PngDecodeFn& pngDecoder() const { return opts_.pngDecoder; }
 
     int runSelfTest() const;
     int runBenchmark(const std::string& themeOverride = "");

@@ -16,7 +16,12 @@ enum class ParticleType {
     MiniPeanut,
     Droplet,
     ClickRing,
-    SpeedLine
+    SpeedLine,
+    TelepathyWave,
+    MusicNote,
+    PlasmaSpark,
+    SmokePuff,
+    PeanutCrumb
 };
 
 struct Particle {
@@ -52,6 +57,11 @@ public:
     void spawnDroplets(Vec2 origin, int count, float speed, float size, ColorF color);
     void spawnClickRing(Vec2 origin, float startRadius, float endRadius, ColorF color);
     void spawnSpeedLine(Vec2 origin, Vec2 vel, float length, ColorF color);
+    void spawnTelepathyWave(Vec2 origin, float startRadius, float endRadius, ColorF color);
+    void spawnMusicNote(Vec2 origin, Vec2 vel, float size, ColorF color);
+    void burstPlasma(Vec2 origin, Vec2 dir, int count, float speed, float size);
+    void spawnSmokePuff(Vec2 origin, Vec2 vel, float size, ColorF color);
+    void spawnPeanutCrumbs(Vec2 origin, int count, float speed, float size);
 
 private:
     Particle* alloc();

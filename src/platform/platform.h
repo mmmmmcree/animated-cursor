@@ -14,6 +14,7 @@ struct LaunchOptions {
     bool restore = false;
     bool listThemes = false;
     bool x11Smoke = false;
+    bool openSettings = false;
     std::string themeOverride;
     int variantOverride = -1;
     float sizeOverride = -1.0f;

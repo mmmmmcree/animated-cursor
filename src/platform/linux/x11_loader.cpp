@@ -57,6 +57,10 @@ bool X11Api::load() {
     bindSym(libX11, "XFreeCursor", XFreeCursor);
     bindSym(libX11, "XDefineCursor", XDefineCursor);
     bindSym(libX11, "XUndefineCursor", XUndefineCursor);
+    bindSym(libX11, "XStoreName", XStoreName);
+    bindSym(libX11, "XSelectInput", XSelectInput);
+    bindSym(libX11, "XSetWMProtocols", XSetWMProtocols);
+    bindSym(libX11, "XCreateSimpleWindow", XCreateSimpleWindow);
 
     libXfixes = dlopen("libXfixes.so.3", RTLD_LAZY | RTLD_LOCAL);
     if (libXfixes) {

@@ -19,6 +19,7 @@ ThemeMetadata CatTheme::metadata() const {
 bool CatTheme::initialize(const ThemeRuntimeOptions& opts) {
     variantIndex_ = std::clamp(opts.variantIndex, 0, 1);
     scale_ = clampf(opts.scale, 0.4f, 2.5f);
+    offset_ = opts.offset;
     return true;
 }
 
@@ -51,9 +52,10 @@ void CatTheme::update(const InputSnapshot& input, double dt) {
         initializedPos_ = true;
     }
 
-    Vec2 offset = input.dragging ? Vec2{44.0f * s, 24.0f * s} : Vec2{46.0f * s, 30.0f * s};
-    if (cursorPos_.x > monitorRect_.right - 140.0f * s) offset.x = -offset.x;
-    Vec2 target = input.cursorPos + offset;
+    Vec2 effOff = offset_ * s;
+    if (cursorPos_.x + effOff.x > monitorRect_.right - 64.0f * s) effOff.x = -std::abs(effOff.x);
+    if (cursorPos_.y + effOff.y > monitorRect_.bottom - 28.0f * s) effOff.y = -std::abs(effOff.y) * 0.6f;
+    Vec2 target = input.cursorPos + (input.dragging ? effOff * 0.72f : effOff);
     target.x = clampf(target.x, monitorRect_.left + 44.0f * s, monitorRect_.right - 44.0f * s);
     target.y = clampf(target.y, monitorRect_.top + 60.0f * s, monitorRect_.bottom - 24.0f * s);
 

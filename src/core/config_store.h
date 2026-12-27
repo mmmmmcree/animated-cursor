@@ -34,6 +34,8 @@ struct AppConfig {
     std::string themeId = "anya";
     int variantIndex = 0;
     float sizeScale = 1.0f;
+    float offsetX = 92.0f;
+    float offsetY = 98.0f;
     PointerMode pointerMode = PointerMode::AccentDot;
     int targetFps = 120;
     bool keepSystemCursor = false;
