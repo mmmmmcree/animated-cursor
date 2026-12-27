@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=AnimatedCursor
+Comment=Lightweight cross-platform C++20 animated cursor companion
+Exec=/usr/bin/animated-cursor
+Icon=animated-cursor
+Categories=Utility;Amusement;
+Terminal=false
+StartupNotify=false

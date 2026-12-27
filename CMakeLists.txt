@@ -1,0 +1,133 @@
+cmake_minimum_required(VERSION 3.20)
+project(AnimatedCursor VERSION 1.0.0 LANGUAGES CXX)
+
+if(WIN32)
+    enable_language(RC)
+elseif(APPLE)
+    enable_language(OBJCXX)
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+add_library(cursor_core STATIC
+    src/core/canvas2d.cpp
+    src/core/config_store.cpp
+    src/core/ani_loader.cpp
+    src/core/particle_system.cpp
+    src/core/theme_registry.cpp
+    src/core/app_controller.cpp
+)
+
+target_include_directories(cursor_core PUBLIC src)
+
+if(MSVC)
+    target_compile_options(cursor_core PUBLIC /W4 /utf-8 /EHsc /permissive-)
+else()
+    target_compile_options(cursor_core PUBLIC -Wall -Wextra)
+endif()
+
+add_library(cursor_themes STATIC
+    src/themes/register_themes.cpp
+    src/themes/ani_anime/ani_anime_theme.cpp
+    src/themes/cat/cat_theme.cpp
+    src/themes/slime/slime_theme.cpp
+)
+
+target_link_libraries(cursor_themes PUBLIC cursor_core)
+
+if(WIN32)
+    add_library(cursor_platform STATIC
+        src/platform/win32/win32_cursor_guard.cpp
+        src/platform/win32/win32_overlay.cpp
+        src/platform/win32/win32_platform.cpp
+    )
+    target_compile_definitions(cursor_platform PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(cursor_platform PUBLIC
+        cursor_themes cursor_core
+        user32 gdi32 shell32 ole32 windowscodecs shcore
+    )
+elseif(APPLE)
+    add_library(cursor_platform STATIC
+        src/platform/macos/macos_platform.mm
+    )
+    set_source_files_properties(src/platform/macos/macos_platform.mm PROPERTIES
+        COMPILE_OPTIONS "-fobjc-arc;-std=c++20"
+    )
+    target_link_libraries(cursor_platform PUBLIC
+        cursor_themes cursor_core
+        "-framework Cocoa"
+        "-framework QuartzCore"
+        "-framework CoreGraphics"
+        "-framework ImageIO"
+    )
+else()
+    add_library(cursor_platform STATIC
+        src/platform/linux/x11_loader.cpp
+        src/platform/linux/linux_platform.cpp
+    )
+    target_link_libraries(cursor_platform PUBLIC
+        cursor_themes cursor_core
+        ${CMAKE_DL_LIBS} pthread
+    )
+endif()
+
+if(WIN32)
+    add_executable(AnimatedCursor WIN32 src/app/main.cpp resources/app.rc)
+    if(MSVC)
+        target_link_options(AnimatedCursor PRIVATE /MANIFEST:NO)
+    endif()
+else()
+    add_executable(AnimatedCursor src/app/main.cpp)
+endif()
+
+target_link_libraries(AnimatedCursor PRIVATE cursor_platform cursor_themes cursor_core)
+
+if(MINGW)
+    target_link_options(AnimatedCursor PRIVATE -municode)
+endif()
+
+add_custom_command(TARGET AnimatedCursor POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_SOURCE_DIR}/themes"
+        "$<TARGET_FILE_DIR:AnimatedCursor>/themes"
+    COMMENT "Copying themes directory next to AnimatedCursor"
+)
+
+add_executable(core_tests tests/core_tests.cpp)
+target_link_libraries(core_tests PRIVATE cursor_platform cursor_themes cursor_core)
+
+# Install & CPack Rules (used by GitHub Actions release builds)
+include(GNUInstallDirs)
+if(WIN32)
+    install(TARGETS AnimatedCursor RUNTIME DESTINATION .)
+    install(DIRECTORY themes/ DESTINATION themes)
+    install(FILES LICENSE README.md DESTINATION .)
+    set(CPACK_GENERATOR "ZIP;NSIS")
+    set(CPACK_PACKAGE_FILE_NAME "AnimatedCursor-Windows-x64")
+    set(CPACK_NSIS_DISPLAY_NAME "AnimatedCursor")
+    set(CPACK_NSIS_PACKAGE_NAME "AnimatedCursor")
+    set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
+    set(CPACK_PACKAGE_EXECUTABLES "AnimatedCursor" "AnimatedCursor")
+    set(CPACK_CREATE_DESKTOP_LINKS "AnimatedCursor")
+elseif(UNIX AND NOT APPLE)
+    install(TARGETS AnimatedCursor RUNTIME DESTINATION bin RENAME animated-cursor)
+    install(DIRECTORY themes/ DESTINATION share/animated-cursor/themes)
+    install(FILES packaging/linux/animated-cursor.desktop DESTINATION share/applications)
+    install(FILES LICENSE README.md DESTINATION share/doc/animated-cursor)
+    set(CPACK_GENERATOR "DEB;TGZ")
+    set(CPACK_PACKAGE_NAME "animated-cursor")
+    set(CPACK_PACKAGE_FILE_NAME "AnimatedCursor-Linux-x64")
+    set(CPACK_DEBIAN_PACKAGE_MAINTAINER "AnimatedCursor Contributors")
+    set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
+    set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6, libx11-6, libxfixes3")
+    set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "Cross-platform lightweight C++20 animated cursor engine with anime themes")
+endif()
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_VENDOR "AnimatedCursor")
+include(CPack)
