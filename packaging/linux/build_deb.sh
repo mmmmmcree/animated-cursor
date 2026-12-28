@@ -43,9 +43,9 @@ Priority: optional
 Architecture: ${ARCH}
 Depends: libc6, libx11-6, libxfixes3
 Maintainer: AnimatedCursor Contributors
-Description: Lightweight cross-platform C++20 animated cursor engine
- Supports custom .ani anime cursor packs (e.g. Anya), CatCursor-style cat,
- and soft-body slime themes with a unified portable Canvas2D renderer.
+Description: Lightweight cross-platform animated cursor companion
+ Supports anime and AI agent themes, outfit/headwear cosplay swapping,
+ CatCursor-style cat, dragon, and soft-body slime companions.
 EOF
 
 mkdir -p "$DIST"

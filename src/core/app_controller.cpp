@@ -16,8 +16,14 @@ bool AppController::init(const ControllerOptions& opts) {
         config_.load(opts_.configPath);
     }
     if (!opts_.themeOverride.empty()) config_.themeId = opts_.themeOverride;
+    if (!opts_.outfitOverride.empty()) config_.cosplayOutfit = opts_.outfitOverride;
+    if (!opts_.headwearOverride.empty()) config_.cosplayHeadwear = opts_.headwearOverride;
+    if (!opts_.appendageOverride.empty()) config_.cosplayAppendage = opts_.appendageOverride;
+    if (opts_.bodyTypeOverride >= 0 && opts_.bodyTypeOverride <= 2) {
+        config_.bodyType = static_cast<BodyType>(opts_.bodyTypeOverride);
+    }
     if (opts_.variantOverride >= 0) config_.variantIndex = opts_.variantOverride;
-    if (opts_.sizeOverride > 0.3f) config_.sizeScale = clampf(opts_.sizeOverride, 0.4f, 2.5f);
+    if (opts_.sizeOverride > 0.2f) config_.sizeScale = clampf(opts_.sizeOverride, 0.25f, 4.0f);
     if (opts_.fpsOverride == 60 || opts_.fpsOverride == 120) config_.targetFps = opts_.fpsOverride;
     if (opts_.pointerModeOverride >= 0 && opts_.pointerModeOverride <= 2) {
         config_.pointerMode = static_cast<PointerMode>(opts_.pointerModeOverride);
@@ -120,6 +126,10 @@ bool AppController::activateTheme(const std::string& themeId, int variantIndex) 
     rOpts.followMode = config_.followMode;
     rOpts.offset = {config_.offsetX, config_.offsetY};
     rOpts.stripCornerBadge = config_.stripCornerBadge;
+    rOpts.cosplayOutfit = config_.cosplayOutfit;
+    rOpts.cosplayHeadwear = config_.cosplayHeadwear;
+    rOpts.cosplayAppendage = config_.cosplayAppendage;
+    rOpts.bodyType = config_.bodyType;
     rOpts.packDir = packDir;
     rOpts.pngDecoder = opts_.pngDecoder;
 
@@ -131,6 +141,8 @@ bool AppController::activateTheme(const std::string& themeId, int variantIndex) 
     int maxVar = static_cast<int>(activeMeta_.variants.size()) - 1;
     config_.variantIndex = (maxVar >= 0) ? std::clamp(variantIndex, 0, maxVar) : 0;
     activeTheme_->setVariant(config_.variantIndex);
+    activeTheme_->setCosplay(config_.cosplayOutfit, config_.cosplayHeadwear, config_.cosplayAppendage);
+    activeTheme_->setBodyType(config_.bodyType);
     activeTheme_->setChaseSpeed(config_.chaseSpeed);
     activeTheme_->setFollowMode(config_.followMode);
     activeTheme_->setOffset({config_.offsetX, config_.offsetY});
@@ -165,12 +177,53 @@ void AppController::setVariant(int index) {
     saveConfig();
 }
 
+void AppController::setCosplayOutfit(std::string outfitId) {
+    setCosplay(std::move(outfitId), config_.cosplayHeadwear, config_.cosplayAppendage);
+}
+
+void AppController::setCosplayHeadwear(std::string headwearId) {
+    setCosplay(config_.cosplayOutfit, std::move(headwearId), config_.cosplayAppendage);
+}
+
+void AppController::setCosplayAppendage(std::string appendageId) {
+    setCosplay(config_.cosplayOutfit, config_.cosplayHeadwear, std::move(appendageId));
+}
+
+void AppController::setCosplay(std::string outfitId, std::string headwearId, std::string appendageId) {
+    if (outfitId == activeMeta_.id) outfitId.clear();
+    if (headwearId == activeMeta_.id) headwearId.clear();
+    if (appendageId == activeMeta_.id) appendageId.clear();
+    if (config_.cosplayOutfit == outfitId && config_.cosplayHeadwear == headwearId &&
+        config_.cosplayAppendage == appendageId) return;
+    config_.cosplayOutfit = std::move(outfitId);
+    config_.cosplayHeadwear = std::move(headwearId);
+    config_.cosplayAppendage = std::move(appendageId);
+    if (activeTheme_) activeTheme_->setCosplay(config_.cosplayOutfit, config_.cosplayHeadwear, config_.cosplayAppendage);
+    forceCharPixelsDirty_ = true;
+    saveConfig();
+}
+
+void AppController::resetCosplay() {
+    setCosplay({}, {}, {});
+}
+
+void AppController::setBodyType(BodyType type) {
+    int raw = static_cast<int>(type);
+    if (raw < 0 || raw > 2) type = BodyType::Chibi;
+    if (config_.bodyType == type) return;
+    config_.bodyType = type;
+    if (activeTheme_) activeTheme_->setBodyType(config_.bodyType);
+    forceCharPixelsDirty_ = true;
+    saveConfig();
+}
+
 float AppController::effectiveThemeScale() const {
     float baselineFactor = 1.0f;
     if (nativeCursorLogicalPx_ >= 16) {
-        baselineFactor = clampf((static_cast<float>(nativeCursorLogicalPx_) * 0.92f) / 84.0f, 0.36f, 1.35f);
+        // Default 1.0x matches the previous 2.5x size relative to system cursor metrics.
+        baselineFactor = clampf((static_cast<float>(nativeCursorLogicalPx_) * 2.30f) / 84.0f, 0.90f, 2.25f);
     }
-    return clampf(config_.sizeScale * baselineFactor, 0.30f, 3.0f);
+    return clampf(config_.sizeScale * baselineFactor, 0.25f, 4.50f);
 }
 
 void AppController::setNativeCursorBaselinePx(int logicalCursorPx) {
@@ -193,7 +246,7 @@ void AppController::setPointerScale(float scale) {
 }
 
 void AppController::setScale(float scale) {
-    config_.sizeScale = clampf(scale, 0.4f, 2.5f);
+    config_.sizeScale = clampf(scale, 0.25f, 4.0f);
     if (activeTheme_) activeTheme_->setScale(effectiveThemeScale());
     saveConfig();
 }
@@ -217,6 +270,11 @@ void AppController::setGpuRendering(bool enabled) {
     saveConfig();
 }
 
+void AppController::setGpuHardwareInfo(bool supported, std::string adapterName) {
+    gpuHardwareSupported_ = supported;
+    gpuAdapterName_ = supported ? std::move(adapterName) : std::string{};
+}
+
 void AppController::setGpuBackendActive(bool active, std::string backendName) {
     gpuBackendActive_ = active;
     gpuBackendName_ = active ? std::move(backendName) : std::string("CPU");
@@ -236,19 +294,27 @@ void AppController::resetDefaults() {
     config_.pointerScale = 1.0f;
     config_.offsetX = 0.0f;
     config_.offsetY = 0.0f;
-    config_.pointerMode = PointerMode::AccentDot;
+    config_.pointerMode = PointerMode::MiniArrow;
     config_.keepSystemCursor = false;
     config_.targetFps = 120;
     config_.gpuRendering = true;
     config_.stripCornerBadge = true;
     config_.hotReload = true;
     config_.paused = false;
+    config_.cosplayOutfit.clear();
+    config_.cosplayHeadwear.clear();
+    config_.cosplayAppendage.clear();
+    config_.bodyType = BodyType::Chibi;
+    forceCharPixelsDirty_ = true;
+    forcePropPixelsDirty_ = true;
     if (activeTheme_) {
         activeTheme_->setScale(effectiveThemeScale());
         activeTheme_->setChaseSpeed(config_.chaseSpeed);
         activeTheme_->setFollowMode(config_.followMode);
         activeTheme_->setOffset({config_.offsetX, config_.offsetY});
         activeTheme_->setStripCornerBadge(config_.stripCornerBadge);
+        activeTheme_->setCosplay({}, {}, {});
+        activeTheme_->setBodyType(config_.bodyType);
     }
     saveConfig();
 }
@@ -300,6 +366,8 @@ HotReloadEvents AppController::pollHotReload(double nowSec) {
                 activateTheme(chosen, config_.variantIndex);
             } else if (activeTheme_) {
                 if (config_.variantIndex != prevVar) activeTheme_->setVariant(config_.variantIndex);
+                activeTheme_->setCosplay(config_.cosplayOutfit, config_.cosplayHeadwear, config_.cosplayAppendage);
+                activeTheme_->setBodyType(config_.bodyType);
                 activeTheme_->setScale(effectiveThemeScale());
                 activeTheme_->setChaseSpeed(config_.chaseSpeed);
                 activeTheme_->setFollowMode(config_.followMode);

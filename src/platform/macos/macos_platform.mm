@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -355,7 +356,7 @@ bool restoreSystemCursors() {
     ac::Vec2 dragStart;
     bool dragging;
     bool pendingL, pendingR, pendingM, pendingDrop;
-    int pendingWheel;
+    int pendingWheelY, pendingWheelX;
     int clickCombo;
     double lastClickTime, lastMoveTime, dropTime;
     double lastTick, reportTime;
@@ -387,7 +388,7 @@ bool restoreSystemCursors() {
 - (void)rebuildMenu {
     NSMenu* m = [[NSMenu alloc] init];
 
-    NSMenuItem* openCfg = [[NSMenuItem alloc] initWithTitle:@"打开设置面板 (ImGui)..." action:@selector(openSettingsPanel) keyEquivalent:@","];
+    NSMenuItem* openCfg = [[NSMenuItem alloc] initWithTitle:@"打开设置面板..." action:@selector(openSettingsPanel) keyEquivalent:@","];
     openCfg.target = self;
     [m addItem:openCfg];
     [m addItem:[NSMenuItem separatorItem]];
@@ -559,7 +560,7 @@ bool restoreSystemCursors() {
                       styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
                         backing:NSBackingStoreBuffered
                           defer:NO];
-        settingsWin.title = @"AnimatedCursor 设置面板 (Dear ImGui)";
+        settingsWin.title = @"AnimatedCursor 设置面板";
         settingsWin.releasedWhenClosed = NO;
         settingsWin.contentView.wantsLayer = YES;
         settingsWin.contentView.layer.contentsGravity = kCAGravityResize;
@@ -607,7 +608,8 @@ bool restoreSystemCursors() {
     case NSEventTypeRightMouseDown: pendingR = true; lastMoveTime = now; break;
     case NSEventTypeOtherMouseDown: pendingM = true; lastMoveTime = now; break;
     case NSEventTypeScrollWheel:
-        pendingWheel += static_cast<int>(e.scrollingDeltaY * 10.0);
+        pendingWheelY += static_cast<int>(std::lround(e.scrollingDeltaY * 10.0));
+        pendingWheelX += static_cast<int>(std::lround(-e.scrollingDeltaX * 10.0));
         lastMoveTime = now;
         break;
     default: break;
@@ -687,11 +689,15 @@ bool restoreSystemCursors() {
     snap.leftHeld = leftNow; snap.dragging = dragging; snap.dragStartPos = dragStart;
     snap.dragReleasedJustNow = pendingDrop; snap.dragReleaseTime = dropTime;
     snap.leftClicked = pendingL; snap.rightClicked = pendingR; snap.middleClicked = pendingM;
-    snap.clickCombo = clickCombo; snap.wheelDelta = pendingWheel;
+    snap.clickCombo = clickCombo;
+    snap.wheelDelta = pendingWheelY;
+    snap.wheelDeltaY = pendingWheelY;
+    snap.wheelDeltaX = pendingWheelX;
     // Note: CoreGraphics CGCursorIsVisible() reflects our own CGDisplayHideCursor call when active;
     // external cursor hiding is detected in KeepSystem mode.
     snap.systemCursorVisible = cursorHidden ? true : (CGCursorIsVisible() != 0);
-    pendingL = pendingR = pendingM = pendingDrop = false; pendingWheel = 0;
+    pendingL = pendingR = pendingM = pendingDrop = false;
+    pendingWheelY = pendingWheelX = 0;
 
     ac::FrameOutput fo = ctrl.stepAndRender(snap, dt);
     if (fo.propReq.visible) ac::platform::presentCanvasOnPanel(propPanel, ctrl.propCanvas(), fo.propReq.screenX, fo.propReq.screenY, fo.propReq.alpha, ph, sf);

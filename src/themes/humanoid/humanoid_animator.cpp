@@ -33,6 +33,11 @@ void HumanoidAnimator::reset() {
     headYawDyn_.reset(0.0f);
     headPitchDyn_.reset(0.0f);
     bodyPitchDyn_.reset(0.0f);
+    hairSwingDyn_.reset(0.0f);
+    hairLoftDyn_.reset(1.0f);
+    tailSwingDyn_.reset(0.0f);
+    wingFlapDyn_.reset(0.0f);
+    prevHeadYawRad_ = 0.0f;
     curPose_ = HumanoidPose::Idle;
     prevPose_ = HumanoidPose::Idle;
     usingSideView_ = false;
@@ -116,7 +121,6 @@ HumanoidAnimOutput HumanoidAnimator::step(const ChaseOutput& chase, HumanoidExpr
         squashDyn_.impulse(-1.5f);
     }
 
-    (void)safeSpeed;
     // Crisp 4-frame distance-coupled running cycle (zero double-leg ghosting!).
     int runFrameCount = static_cast<int>(pack.poses[static_cast<size_t>(HumanoidPose::Run)].frames.size());
     int frameA = 0, frameB = 0;
@@ -242,6 +246,65 @@ HumanoidAnimOutput HumanoidAnimator::step(const ChaseOutput& chase, HumanoidExpr
     float hairLagTarget = clampf((-chase.velocity.x * 0.0028f - chase.acceleration.x * 0.0003f) / safeSpeed, -2.6f, 2.6f) * scale;
     float hairLag = hairLagDyn_.step(hairLagTarget, dt);
 
+    // Secondary damped spring-pendulum physics for back hair, tail, and wings.
+    if (chase.justLanded) {
+        hairLoftDyn_.impulse(2.4f);
+        tailSwingDyn_.impulse(chase.facingDirSmooth >= 0.0f ? 2.6f : -2.6f);
+        wingFlapDyn_.impulse(-2.2f);
+    } else if (chase.justLaunchedAir) {
+        hairLoftDyn_.impulse(-1.8f);
+        tailSwingDyn_.impulse(chase.facingDirSmooth >= 0.0f ? -2.2f : 2.2f);
+        wingFlapDyn_.impulse(3.2f);
+    }
+    if (chase.justSkidded) {
+        tailSwingDyn_.impulse(chase.velocity.x >= 0.0f ? -3.0f : 3.0f);
+    }
+
+    const float headYawVel = (headYawRad - prevHeadYawRad_) / std::max(0.002f, dt);
+    prevHeadYawRad_ = headYawRad;
+    const float breeze = std::sin(timeSec * 1.9f) * 0.025f + std::sin(timeSec * 3.1f) * 0.015f;
+    const float hairSwingTarget = clampf(
+        (-chase.velocity.x * 0.00010f - chase.acceleration.x * 0.000012f) / safeSpeed -
+        headYawVel * 0.016f + breeze,
+        -0.14f, 0.14f);
+    const float hairSwingRad = clampf(hairSwingDyn_.step(hairSwingTarget, dt), -0.14f, 0.14f);
+    const float hairLoftTarget = (chase.state == ChaseState::PounceAir) ? 1.045f : (1.0f + 0.012f * breathWave);
+    const float hairLoftScaleY = clampf(hairLoftDyn_.step(hairLoftTarget, dt), 0.95f, 1.07f);
+    const float hairTipWaveDip = clampf(hairLag * 1.15f - hairSwingDyn_.velocity() * 1.4f * scale, -5.5f * scale, 5.5f * scale);
+
+    float tailTarget = 0.0f;
+    if (expr == HumanoidExpr::Sleep) {
+        tailTarget = std::sin(timeSec * 1.1f) * 0.03f;
+    } else if (expr == HumanoidExpr::HappyPet || expr == HumanoidExpr::Excited) {
+        tailTarget = std::sin(timeSec * 9.5f) * 0.28f;
+    } else if (expr == HumanoidExpr::Shock) {
+        tailTarget = std::sin(timeSec * 26.0f) * 0.10f;
+    } else if (chase.state == ChaseState::Walk || chase.state == ChaseState::AccelerateRun || chase.gaitWeight > 0.15f) {
+        const float velLag = clampf(-chase.velocity.x * 0.00022f / safeSpeed, -0.14f, 0.14f);
+        tailTarget = std::sin(chase.stridePhase) * 0.18f + velLag;
+    } else {
+        const float amp = (quietSeconds > 6.0f) ? 0.06f : 0.14f;
+        tailTarget = std::sin(timeSec * 2.8f) * amp;
+    }
+    const float tailWagRad = clampf(tailSwingDyn_.step(tailTarget, dt), -0.36f, 0.36f);
+    const float tailTipFlexDip = clampf(-tailSwingDyn_.velocity() * 1.8f * scale, -5.5f * scale, 5.5f * scale);
+    const float tailScaleMul = clampf(1.0f + 0.025f * std::sin(timeSec * 2.8f), 0.96f, 1.04f);
+
+    float wingTarget = 0.0f;
+    if (expr == HumanoidExpr::Sleep) {
+        wingTarget = -0.12f;
+    } else if (chase.state == ChaseState::PounceAir) {
+        wingTarget = std::sin(timeSec * 14.0f) * 0.30f;
+    } else if (chase.state == ChaseState::Walk || chase.state == ChaseState::AccelerateRun || chase.gaitWeight > 0.15f) {
+        wingTarget = std::sin(chase.stridePhase) * 0.20f;
+    } else if (expr == HumanoidExpr::HappyPet || expr == HumanoidExpr::Excited) {
+        wingTarget = std::sin(timeSec * 11.0f) * 0.22f;
+    } else {
+        wingTarget = std::sin(timeSec * 2.4f) * 0.07f;
+    }
+    const float wingFlapRad = clampf(wingFlapDyn_.step(wingTarget, dt), -0.34f, 0.34f);
+    const float wingScaleX = clampf(1.0f - 0.10f * std::abs(std::sin(wingFlapRad)), 0.88f, 1.02f);
+
     float targetDesat = (hasPetrifiedDesat && expr == HumanoidExpr::Petrified) ? 0.90f : 0.0f;
     float desat = clampf(desatDyn_.step(targetDesat, dt), 0.0f, 1.0f);
 
@@ -270,6 +333,15 @@ HumanoidAnimOutput HumanoidAnimator::step(const ChaseOutput& chase, HumanoidExpr
     out.headPitchRad = headPitchRad;
     out.bodyPitchRad = bodyPitchRad;
     out.depthScale = depthScale;
+    out.hairSwingRad = hairSwingRad;
+    out.hairLoftScaleY = hairLoftScaleY;
+    out.hairTipWaveDip = hairTipWaveDip;
+    out.hairBreezePhase = timeSec * 2.8f;
+    out.tailWagRad = tailWagRad;
+    out.tailTipFlexDip = tailTipFlexDip;
+    out.tailScaleMul = tailScaleMul;
+    out.wingFlapRad = wingFlapRad;
+    out.wingScaleX = wingScaleX;
 
     // 1D per-row spine breath, hair-lag bend, head-neck sway & pitch taper (HD only).
     if (!isPixel) {

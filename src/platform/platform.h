@@ -30,6 +30,10 @@ struct LaunchOptions {
     std::string updateStagedThemes;
     bool updateRelaunchSettings = false;
     std::string themeOverride;
+    std::string outfitOverride;
+    std::string headwearOverride;
+    std::string appendageOverride;
+    int bodyTypeOverride = -1;
     int variantOverride = -1;
     float sizeOverride = -1.0f;
     int fpsOverride = -1;

@@ -110,6 +110,8 @@ struct SpriteVolumetricParams {
     float groundAo = 1.0f;         // 1 on ground -> 0 when airborne
     ColorF rimColor = ColorF{1.0f, 0.98f, 0.95f, 1.0f};
     float flipSignX = 1.0f;        // +1 normal, -1 when sprite transform mirrors X
+    float bodyMode = 0.0f;         // 0 = Standard, 1 = Chibi (short-legged), 2 = Mini
+    float bodyWidthPad = 1.0f;     // Horizontal canvas expansion factor (1.0, 1.18, 1.28)
 };
 
 struct SpriteBlitOptions {

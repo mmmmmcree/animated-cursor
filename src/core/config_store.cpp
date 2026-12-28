@@ -144,8 +144,13 @@ bool AppConfig::load(const std::filesystem::path& path) {
     if (!ini.load(path)) return false;
     themeId = ini.getString("app", "theme_id", themeId);
     variantIndex = std::max(0, ini.getInt("app", "variant_index", variantIndex));
+    cosplayOutfit = ini.getString("app", "cosplay_outfit", cosplayOutfit);
+    cosplayHeadwear = ini.getString("app", "cosplay_headwear", cosplayHeadwear);
+    cosplayAppendage = ini.getString("app", "cosplay_appendage", cosplayAppendage);
+    int bt = ini.getInt("app", "body_type", static_cast<int>(bodyType));
+    if (bt >= 0 && bt <= 2) bodyType = static_cast<BodyType>(bt);
     float s = ini.getFloat("app", "size_scale", sizeScale);
-    if (s >= 0.4f && s <= 2.5f) sizeScale = s;
+    if (s >= 0.25f && s <= 4.0f) sizeScale = s;
     float cs = ini.getFloat("app", "chase_speed", chaseSpeed);
     if (cs >= 0.4f && cs <= 2.5f) chaseSpeed = cs;
     float ps = ini.getFloat("app", "pointer_scale", pointerScale);
@@ -173,6 +178,10 @@ bool AppConfig::save(const std::filesystem::path& path) const {
     IniFile ini;
     ini.setString("app", "theme_id", themeId);
     ini.setInt("app", "variant_index", variantIndex);
+    ini.setString("app", "cosplay_outfit", cosplayOutfit);
+    ini.setString("app", "cosplay_headwear", cosplayHeadwear);
+    ini.setString("app", "cosplay_appendage", cosplayAppendage);
+    ini.setInt("app", "body_type", static_cast<int>(bodyType));
     ini.setFloat("app", "size_scale", sizeScale);
     ini.setFloat("app", "chase_speed", chaseSpeed);
     ini.setFloat("app", "pointer_scale", pointerScale);

@@ -130,7 +130,7 @@ ThemeMetadata CatTheme::metadata() const {
 
 bool CatTheme::initialize(const ThemeRuntimeOptions& opts) {
     variantIndex_ = std::clamp(opts.variantIndex, 0, 1);
-    scale_ = clampf(opts.scale, 0.30f, 3.0f);
+    scale_ = clampf(opts.scale, 0.25f, 4.5f);
     chaseSpeed_ = clampf(opts.chaseSpeed, 0.40f, 2.50f);
     followMode_ = opts.followMode;
     offset_ = opts.offset;
@@ -171,7 +171,7 @@ void CatTheme::setVariant(int index) {
 }
 
 void CatTheme::setScale(float scale) {
-    float newS = clampf(scale, 0.30f, 3.0f);
+    float newS = clampf(scale, 0.25f, 4.5f);
     if (initializedPos_ && std::abs(newS - scale_) > 1e-4f) {
         float oldDen = scale_ * dpiScale_;
         float newDen = newS * dpiScale_;
@@ -234,7 +234,8 @@ void CatTheme::onMonitorChanged(const RectI& area, float dpiScale, Vec2 cursorPo
 }
 
 void CatTheme::startState(StateKind s, float blendDur, float startT) {
-    if (state_ == StateKind::SpinFall || state_ == StateKind::Purr360 || state_ == StateKind::LieDown) {
+    if (state_ == StateKind::SpinFall || state_ == StateKind::Purr360 ||
+        state_ == StateKind::LieDown || state_ == StateKind::WheelSpin) {
         float prevYaw = prevPose_[3];
         yaw_ = angleWrap(yaw_ + prevYaw);
         desiredYaw_ = angleWrap(desiredYaw_ + prevYaw);
@@ -248,7 +249,8 @@ void CatTheme::startState(StateKind s, float blendDur, float startT) {
 }
 
 void CatTheme::wakeUp(bool fast) {
-    if (state_ == StateKind::Sit || state_ == StateKind::Loading || state_ == StateKind::Roll ||
+    if (state_ == StateKind::Sit || state_ == StateKind::Loading ||
+        state_ == StateKind::Roll || state_ == StateKind::WheelSpin ||
         (state_ == StateKind::LieDown && stateT_ < cat_clips::sitMatchFracInLieDown() + 0.12f)) {
         startState(StateKind::Idle, 0.17f);
         gait_ = 0;
@@ -275,7 +277,8 @@ void CatTheme::wakeUp(bool fast) {
 void CatTheme::triggerPaw(int side) {
     if (state_ == StateKind::Purr360) startState(StateKind::Idle, 0.12f);
     if (state_ == StateKind::Sit || state_ == StateKind::LieDown || state_ == StateKind::Sleep ||
-        state_ == StateKind::Wake || state_ == StateKind::Loading || state_ == StateKind::Roll) {
+        state_ == StateKind::Wake || state_ == StateKind::Loading ||
+        state_ == StateKind::Roll || state_ == StateKind::WheelSpin) {
         startState(StateKind::Idle, 0.13f);
         idlePhase_ = 0.0f;
         gait_ = 0;
@@ -729,20 +732,44 @@ void CatTheme::update(const InputSnapshot& input, double dtRaw) {
     }
     if (input.clickCombo < 2) lastClickCombo_ = 0;
 
-    if (input.wheelDelta != 0) {
-        scrollAccum_ += clampf(static_cast<float>(input.wheelDelta), -600.0f, 600.0f);
-        scrollDir_ = (input.wheelDelta >= 0) ? 1.0f : -1.0f;
+    const int wy = input.effectiveWheelY();
+    const int wx = input.effectiveWheelX();
+    if (wy != 0) {
+        scrollAccum_ += clampf(static_cast<float>(wy), -600.0f, 600.0f);
+        scrollDir_ = (wy >= 0) ? 1.0f : -1.0f;
         scrollUntilMs_ = nowMs + 160.0;
         idleQuietSec_ = 0.0f;
     }
     scrollRate_ += (std::abs(scrollAccum_) / dt - scrollRate_) * (1.0f - std::exp(-dt / 0.14f));
     scrollAccum_ = 0.0f;
     bool rolling = (nowMs < scrollUntilMs_);
-    if (rolling && state_ != StateKind::Roll && state_ != StateKind::SpinFall && !paw_.active && !stretchOn_) {
+
+    if (wx != 0) {
+        hScrollAccum_ += clampf(static_cast<float>(wx), -600.0f, 600.0f);
+        hScrollDir_ = (wx >= 0) ? 1.0f : -1.0f;
+        hScrollUntilMs_ = nowMs + 160.0;
+        idleQuietSec_ = 0.0f;
+    }
+    hScrollRate_ += (std::abs(hScrollAccum_) / dt - hScrollRate_) * (1.0f - std::exp(-dt / 0.14f));
+    hScrollAccum_ = 0.0f;
+    bool wheelSpinning = (nowMs < hScrollUntilMs_);
+
+    const bool wantRoll = (wy != 0) || (rolling && !wheelSpinning);
+    const bool wantSpin = (wx != 0 && wy == 0) || (wheelSpinning && !wantRoll);
+    if (wantRoll && state_ != StateKind::Roll && state_ != StateKind::SpinFall && !paw_.active && !stretchOn_) {
+        hScrollUntilMs_ = -1e9;
+        wheelSpinning = false;
         turnToActive_ = false;
         startState(StateKind::Roll, 0.15f);
         rollVel_ = 0.0f;
         rollSum_ = 0.0f;
+    } else if (wantSpin && state_ != StateKind::WheelSpin && state_ != StateKind::SpinFall && !paw_.active && !stretchOn_) {
+        scrollUntilMs_ = -1e9;
+        rolling = false;
+        turnToActive_ = false;
+        startState(StateKind::WheelSpin, 0.15f);
+        hSpinVel_ = 0.0f;
+        hSpinSum_ = 0.0f;
     }
 
     // Ignore background Windows AppStarting so resting/sleeping cats aren't bothered.
@@ -838,6 +865,21 @@ void CatTheme::update(const InputSnapshot& input, double dtRaw) {
         if (!rolling && std::floor(stateT_ - 0.9f) != prevTurn && rollSum_ > 0.6f) {
             stateT_ = 0.9f;
             startState(StateKind::Idle, 0.26f);
+            gait_ = 0;
+        }
+    } else if (state_ == StateKind::WheelSpin) {
+        quietBase_ = input.quietSeconds;
+        idleQuietSec_ = 0.0f;
+        const float targetRate = wheelSpinning
+            ? hScrollDir_ * lerpf(1.25f, 3.2f, smoothstep(250.0f, 4500.0f, hScrollRate_))
+            : (hSpinVel_ >= 0.0f ? 1.0f : -1.0f) * std::max(std::abs(hSpinVel_), 2.8f);
+        hSpinVel_ += (targetRate - hSpinVel_) * (1.0f - std::exp(-dt / 0.07f));
+        const float prevTurn = std::floor(stateT_);
+        stateT_ += hSpinVel_ * dt;
+        hSpinSum_ += std::abs(hSpinVel_) * dt;
+        if (!wheelSpinning && std::floor(stateT_) != prevTurn && hSpinSum_ > 0.6f) {
+            stateT_ = 0.0f;
+            startState(StateKind::Idle, 0.22f);
             gait_ = 0;
         }
     }
@@ -971,6 +1013,27 @@ void CatTheme::update(const InputSnapshot& input, double dtRaw) {
         default:
             pose = cat_clips::sample(CatClipId::Idle, std::fmod(idlePhase_, 1.0f), yaw_);
             break;
+        }
+    } else if (state_ == StateKind::WheelSpin) {
+        pose = cat_clips::sample(CatClipId::Idle, std::fmod(idlePhase_, 1.0f), yaw_);
+        const float spinTurns = std::fmod(std::fmod(stateT_, 1.0f) + 1.0f, 1.0f);
+        const float spinAngle = kTau * spinTurns;
+        const float spinEnv = clampf(smoothstep(0.0f, 0.2f, hSpinSum_), 0.0f, 1.0f);
+        pose.root.yaw = spinAngle;
+        pose.root.roll = -hScrollDir_ * (8.0f * kDeg) * spinEnv;
+        const float hopWave = std::abs(std::sin(spinAngle * 2.0f));
+        pose.root.y += 4.5f * hopWave * spinEnv;
+        pose.shadow.scale *= 1.0f - 0.07f * hopWave * spinEnv;
+        pose.shadow.alpha *= 1.0f - 0.10f * hopWave * spinEnv;
+        pose.tail.curlSide = lerpf(pose.tail.curlSide, -hScrollDir_ * 0.45f, spinEnv);
+        pose.tail.side += -hScrollDir_ * 0.25f * spinEnv;
+        pose.eyes.happy = spinEnv;
+        CatPose::Leg* legs[4] = {&pose.legFL, &pose.legFR, &pose.legBL, &pose.legBR};
+        constexpr float stepOffsets[4] = {0.0f, 0.5f, 0.5f, 0.0f};
+        for (int i = 0; i < 4; ++i) {
+            const float lift = std::max(0.0f, std::sin((spinTurns * 4.0f + stepOffsets[i]) * kTau));
+            legs[i]->y += 5.5f * lift * spinEnv;
+            legs[i]->curl = std::max(legs[i]->curl, 0.45f * lift * spinEnv);
         }
     } else {
         CatClipId cid = CatClipId::Idle;
@@ -1138,7 +1201,8 @@ void CatTheme::update(const InputSnapshot& input, double dtRaw) {
 double CatTheme::recommendedHz(int maxFps) const {
     if (yarnActive_ || meowActive_ || paw_.active || stretchBlend_ > 0.05f ||
         chaseOut_.state != ChaseState::Idle ||
-        state_ == StateKind::SpinFall || state_ == StateKind::Purr360 || state_ == StateKind::Roll ||
+        state_ == StateKind::SpinFall || state_ == StateKind::Purr360 ||
+        state_ == StateKind::Roll || state_ == StateKind::WheelSpin ||
         filteredSpeed_ > 2.5f || std::abs(yawVel_) > 0.15f) {
         return static_cast<double>(std::min(maxFps, 120));
     }

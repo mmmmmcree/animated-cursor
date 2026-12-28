@@ -16,7 +16,7 @@ BEGIN
         BLOCK "080404b0"
         BEGIN
             VALUE "CompanyName", "AnimatedCursor"
-            VALUE "FileDescription", "AnimatedCursor - Native C++20 Animated Cursor Engine"
+            VALUE "FileDescription", "AnimatedCursor - Cross-Platform Animated Cursor Companion"
             VALUE "FileVersion", "1.0.0.0"
             VALUE "InternalName", "AnimatedCursor"
             VALUE "OriginalFilename", "AnimatedCursor.exe"

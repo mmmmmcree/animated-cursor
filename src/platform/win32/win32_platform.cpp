@@ -4,6 +4,7 @@
 #include "core/cursor_visibility.h"
 #include "core/math_utils.h"
 #include "gpu/gpu_device.h"
+#include "themes/humanoid/humanoid_cosplay.h"
 #include "themes/register_themes.h"
 #include "win32_cursor_guard.h"
 #include "win32_overlay.h"
@@ -155,6 +156,10 @@ constexpr UINT kCmdVariantBase = 2000;
 constexpr UINT kCmdSizeSmall = 3001;
 constexpr UINT kCmdSizeMedium = 3002;
 constexpr UINT kCmdSizeLarge = 3003;
+constexpr UINT kCmdSizeXLarge = 3004;
+constexpr UINT kCmdBodyStandard = 3006;
+constexpr UINT kCmdBodyChibi = 3007;
+constexpr UINT kCmdBodyMini = 3008;
 constexpr UINT kCmdSpeedSlow = 3011;
 constexpr UINT kCmdSpeedNormal = 3012;
 constexpr UINT kCmdSpeedFast = 3013;
@@ -174,6 +179,10 @@ constexpr UINT kCmdExit = 3304;
 constexpr UINT kCmdStartup = 3305;
 constexpr UINT kCmdHotReload = 3306;
 constexpr UINT kCmdHotUpdate = 3307;
+constexpr UINT kCmdCosplayReset = 3400;
+constexpr UINT kCmdOutfitBase = 3410;
+constexpr UINT kCmdHeadwearBase = 3450;
+constexpr UINT kCmdAppendageBase = 3490;
 
 struct Win32InputState {
     HMONITOR monitor = nullptr;
@@ -189,7 +198,8 @@ struct Win32InputState {
     bool pendingDrop = false;
     double dropTime = -10.0;
     bool pendingL = false, pendingR = false, pendingM = false;
-    int pendingWheel = 0;
+    int pendingWheelY = 0;
+    int pendingWheelX = 0;
     int clickCombo = 0;
     double lastClickTime = -10.0;
     int shakeDir = 0, shakeTurns = 0;
@@ -208,14 +218,15 @@ struct Win32InputState {
 
     void reset() {
         leftHeld = dragging = pendingDrop = pendingL = pendingR = pendingM = pendingShake = false;
-        pendingWheel = 0;
+        pendingWheelY = 0;
+        pendingWheelX = 0;
         visFilter.reset();
         posHistCount = 0;
         posHistHead = 0;
         lastSemanticQuerySec = -1.0;
     }
 
-    void handleRaw(HRAWINPUT h, double nowSec, bool& dirty) {
+    void handleRaw(HRAWINPUT h, double nowSec, bool& inputWake) {
         RAWINPUT ri{};
         UINT len = sizeof(ri);
         if (GetRawInputData(h, RID_INPUT, &ri, &len, sizeof(RAWINPUTHEADER)) == static_cast<UINT>(-1)) return;
@@ -224,7 +235,7 @@ struct Win32InputState {
         USHORT f = m.usButtonFlags;
         if (!f && !m.lLastX && !m.lLastY) return;
         DWORD tick = GetTickCount();
-        dirty = true;
+        inputWake = true;
         if (m.lLastX || m.lLastY) lastMouseMoveTick = tick;
         if (f & RI_MOUSE_LEFT_BUTTON_DOWN) {
             POINT p{}; GetCursorPos(&p);
@@ -245,7 +256,8 @@ struct Win32InputState {
         }
         if (f & RI_MOUSE_RIGHT_BUTTON_DOWN) { pendingR = true; lastMoveTime = nowSec; lastMouseClickTick = tick; }
         if (f & RI_MOUSE_MIDDLE_BUTTON_DOWN) { pendingM = true; lastMoveTime = nowSec; lastMouseClickTick = tick; }
-        if (f & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)) { pendingWheel += static_cast<SHORT>(m.usButtonData); lastMoveTime = nowSec; lastMouseMoveTick = tick; }
+        if (f & RI_MOUSE_WHEEL) { pendingWheelY += static_cast<SHORT>(m.usButtonData); lastMoveTime = nowSec; lastMouseMoveTick = tick; }
+        if (f & RI_MOUSE_HWHEEL) { pendingWheelX += static_cast<SHORT>(m.usButtonData); lastMoveTime = nowSec; lastMouseMoveTick = tick; }
     }
 
     InputSnapshot snapshot(double nowSec, double dt, HWND selfHwnd, const win32::Win32CursorGuard& guard, bool& outMonChanged) {
@@ -278,7 +290,7 @@ struct Win32InputState {
         for (size_t i = 0; i < posHistCount; ++i) {
             size_t idx = (posHistHead + posHist.size() - 1 - i) % posHist.size();
             double age = nowSec - posHist[idx].t;
-            if (age >= 0.018 && age <= 0.060) {
+            if (age >= 0.008 && age <= 0.032) {
                 velEst = (cur - posHist[idx].pos) / static_cast<float>(age);
                 break;
             }
@@ -286,7 +298,7 @@ struct Win32InputState {
         if (velEst.x == 0.0f && velEst.y == 0.0f && dt > 0.0005) {
             velEst = delta / clampf(static_cast<float>(dt), 0.001f, 0.1f);
         }
-        smoothedVel = lerp2(smoothedVel, velEst, expSmoothing(18.0f, dt));
+        smoothedVel = lerp2(smoothedVel, velEst, expSmoothing(32.0f, dt));
 
         if (std::abs(delta.x) > 0.1f || std::abs(delta.y) > 0.1f) {
             lastMoveTime = nowSec;
@@ -349,12 +361,13 @@ struct Win32InputState {
         s.leftHeld = leftHeld; s.dragging = dragging; s.dragStartPos = dragStart;
         s.dragReleasedJustNow = pendingDrop; s.dragReleaseTime = dropTime;
         s.leftClicked = pendingL; s.rightClicked = pendingR; s.middleClicked = pendingM;
-        s.clickCombo = clickCombo; s.wheelDelta = pendingWheel; s.shakeTriggered = pendingShake;
+        s.clickCombo = clickCombo; s.wheelDelta = pendingWheelY; s.wheelDeltaY = pendingWheelY; s.wheelDeltaX = pendingWheelX; s.shakeTriggered = pendingShake;
         s.systemCursorVisible = effVisible;
         s.semanticCursor = effSemantic;
 
         pendingDrop = pendingL = pendingR = pendingM = pendingShake = false;
-        pendingWheel = 0;
+        pendingWheelY = 0;
+        pendingWheelX = 0;
         return s;
     }
 };
@@ -372,20 +385,42 @@ struct Win32App {
     NOTIFYICONDATAW tray{};
     HICON trayIcon = nullptr;
     UINT taskbarMsg = RegisterWindowMessageW(L"TaskbarCreated");
-    bool dirty = true;
+    bool inputWake = false;
+    bool forcePresent = true;
     bool quit = false;
     bool highResTimerActive = false;
     std::string lastTrayThemeId;
     double lastTopmost = 0.0;
 
+    bool gpuHardwareProbed = false;
+    bool gpuHardwareSupported = false;
+
+    void probeGpuHardware(bool keepDevice) {
+        if (!gpuDevice) {
+            gpuDevice = gpu::createPlatformGpuDevice();
+        }
+        gpuHardwareProbed = true;
+        gpuHardwareSupported = (gpuDevice && gpuDevice->isAvailable());
+        ctrl.setGpuHardwareInfo(gpuHardwareSupported,
+                                gpuHardwareSupported ? gpuDevice->adapterName() : std::string{});
+        if (!keepDevice || !gpuHardwareSupported) {
+            gpuDevice.reset();
+        }
+    }
+
     void applyGpuMode(bool wantGpu) {
-        if (wantGpu) {
+        if (!gpuHardwareProbed) {
+            probeGpuHardware(wantGpu);
+        }
+        if (wantGpu && gpuHardwareSupported) {
             if (!gpuDevice) {
                 gpuDevice = gpu::createPlatformGpuDevice();
             }
-            bool charOk = charOverlay.setGpuMode(gpuDevice.get(), gpuDevice && gpuDevice->isAvailable());
+            const bool devReady = (gpuDevice && gpuDevice->isAvailable());
+            bool charOk = charOverlay.setGpuMode(gpuDevice.get(), devReady);
             propOverlay.setGpuMode(gpuDevice.get(), charOk);
             settingsWin.setGpuMode(gpuDevice.get(), charOk);
+            ctrl.setGpuHardwareInfo(devReady, devReady ? gpuDevice->adapterName() : std::string{});
             ctrl.setGpuBackendActive(charOk, (charOk && gpuDevice) ? gpuDevice->backendName() : "CPU");
             if (!charOk) gpuDevice.reset();
         } else {
@@ -395,7 +430,7 @@ struct Win32App {
             gpuDevice.reset();
             ctrl.setGpuBackendActive(false, "CPU");
         }
-        dirty = true;
+        forcePresent = true;
     }
 
     void setTimerPeriodActive(bool active) {
@@ -405,8 +440,7 @@ struct Win32App {
         highResTimerActive = active;
     }
 
-    void refreshIconAndTip(double fps = 0.0) {
-        (void)fps;
+    void refreshIconAndTip() {
         if (lastTrayThemeId != ctrl.activeMeta().id) {
             HICON ico = win32::Win32CursorGuard::createThemedTrayIcon(ctrl.activeMeta().accentColor);
             if (ico) {
@@ -433,7 +467,7 @@ struct Win32App {
             if (timer) CancelWaitableTimer(timer);
         } else {
             guard.applyPointerMode(ctrl.config().pointerMode, false);
-            dirty = true;
+            forcePresent = true;
         }
         refreshIconAndTip();
     }
@@ -443,7 +477,7 @@ struct Win32App {
         auto add = [&](HMENU m, UINT id, const std::wstring& s, bool chk = false) {
             AppendMenuW(m, MF_STRING | (chk ? MF_CHECKED : 0), id, s.c_str());
         };
-        add(menu, kCmdOpenSettings, L"打开设置面板 (ImGui)...");
+        add(menu, kCmdOpenSettings, L"打开设置面板...");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         const auto& entries = ctrl.registry().entries();
         HMENU tSub = CreatePopupMenu();
@@ -462,14 +496,77 @@ struct Win32App {
             AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(vSub), L"外观 / 变体");
         }
         HMENU sSub = CreatePopupMenu();
-        add(sSub, kCmdSizeSmall, L"小 (75%)", std::abs(ctrl.config().sizeScale - 0.75f) < 0.05f);
-        add(sSub, kCmdSizeMedium, L"中 (100%)", std::abs(ctrl.config().sizeScale - 1.0f) < 0.05f);
-        add(sSub, kCmdSizeLarge, L"大 (135%)", std::abs(ctrl.config().sizeScale - 1.35f) < 0.05f);
+        add(sSub, kCmdSizeSmall, L"小 (60%)", std::abs(ctrl.config().sizeScale - 0.60f) < 0.05f);
+        add(sSub, kCmdSizeMedium, L"默认 (100%)", std::abs(ctrl.config().sizeScale - 1.0f) < 0.05f);
+        add(sSub, kCmdSizeLarge, L"大 (160%)", std::abs(ctrl.config().sizeScale - 1.60f) < 0.05f);
+        add(sSub, kCmdSizeXLarge, L"超大 (240%)", std::abs(ctrl.config().sizeScale - 2.40f) < 0.08f);
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sSub), L"角色尺寸");
+
+        HMENU btSub = CreatePopupMenu();
+        add(btSub, kCmdBodyStandard, L"标准比例", ctrl.config().bodyType == BodyType::Standard);
+        add(btSub, kCmdBodyChibi, L"幼态小短腿 (推荐)", ctrl.config().bodyType == BodyType::Chibi);
+        add(btSub, kCmdBodyMini, L"超Q豆丁", ctrl.config().bodyType == BodyType::Mini);
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(btSub), L"体型比例");
+
+        const auto& catalog = cosplayCatalog();
+        const std::string baseId = ctrl.activeMeta().id;
+        const bool isAniVariant = (baseId == "anya" && ctrl.config().variantIndex >= 2);
+        const bool showCosplayMenu = (ctrl.activeMeta().supportsCosplay && !isAniVariant);
+        if (showCosplayMenu) {
+            auto formatOriginalLabel = [&](bool onlyAppendages, auto partNameFn) -> std::wstring {
+                if (const auto* baseItem = findWardrobeItem(baseId);
+                    baseItem && (!onlyAppendages || baseItem->hasAppendage)) {
+                    const std::string& ownName = partNameFn(*baseItem);
+                    if (!ownName.empty()) {
+                        return utf8ToWideLocal("角色原装（" + ownName + "）");
+                    }
+                }
+                return L"角色原装";
+            };
+            auto buildPartSubmenu = [&](const std::string& curId, UINT baseCmd,
+                                        const wchar_t* noneLabel, bool onlyAppendages,
+                                        auto partNameFn) -> HMENU {
+                HMENU sub = CreatePopupMenu();
+                add(sub, baseCmd, formatOriginalLabel(onlyAppendages, partNameFn),
+                    curId.empty() || curId == baseId);
+                UINT idxOffset = 1;
+                if (noneLabel) {
+                    add(sub, baseCmd + 1, noneLabel, curId == "none");
+                    idxOffset = 2;
+                }
+                for (size_t i = 0; i < catalog.size() && i < 38u; ++i) {
+                    const auto& item = catalog[i];
+                    if (item.id == baseId || (onlyAppendages && !item.hasAppendage)) continue;
+                    const std::wstring label = utf8ToWideLocal(item.displayName + " · " + partNameFn(item));
+                    add(sub, baseCmd + idxOffset + static_cast<UINT>(i), label, curId == item.id);
+                }
+                return sub;
+            };
+
+            HMENU cosSub = CreatePopupMenu();
+            HMENU outfitSub = buildPartSubmenu(
+                ctrl.config().cosplayOutfit, kCmdOutfitBase, nullptr, false,
+                [](const WardrobeItemInfo& it) -> const std::string& { return it.outfitName; });
+            AppendMenuW(cosSub, MF_POPUP, reinterpret_cast<UINT_PTR>(outfitSub), L"换装服装");
+
+            HMENU hwSub = buildPartSubmenu(
+                ctrl.config().cosplayHeadwear, kCmdHeadwearBase, L"无头饰（摘下）", false,
+                [](const WardrobeItemInfo& it) -> const std::string& { return it.headwearName; });
+            AppendMenuW(cosSub, MF_POPUP, reinterpret_cast<UINT_PTR>(hwSub), L"换装头饰");
+
+            HMENU appSub = buildPartSubmenu(
+                ctrl.config().cosplayAppendage, kCmdAppendageBase, L"无特殊部位（隐藏）", true,
+                [](const WardrobeItemInfo& it) -> const std::string& { return it.appendageName; });
+            AppendMenuW(cosSub, MF_POPUP, reinterpret_cast<UINT_PTR>(appSub), L"特殊部位（尾巴/翅膀）");
+
+            AppendMenuW(cosSub, MF_SEPARATOR, 0, nullptr);
+            add(cosSub, kCmdCosplayReset, L"还原原装", false);
+            AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(cosSub), L"装扮与配饰");
+        }
 
         HMENU fmSub = CreatePopupMenu();
         add(fmSub, kCmdFollowChase, L"物理追逐模式 (加速/跳扑)", ctrl.config().followMode == FollowMode::Chase);
-        add(fmSub, kCmdFollowDirect, L"跟手模式 (1:1 紧随不脱离)", ctrl.config().followMode == FollowMode::Direct);
+        add(fmSub, kCmdFollowDirect, L"跟手模式 (随方向紧随 · 自动绕行)", ctrl.config().followMode == FollowMode::Direct);
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(fmSub), L"跟随模式");
 
         HMENU spSub = CreatePopupMenu();
@@ -480,8 +577,8 @@ struct Win32App {
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(spSub), L"追踪速度");
 
         HMENU pSub = CreatePopupMenu();
-        add(pSub, kCmdPtrDot, L"主题光点指针 (推荐)", ctrl.config().pointerMode == PointerMode::AccentDot);
-        add(pSub, kCmdPtrArrow, L"迷你主题箭头", ctrl.config().pointerMode == PointerMode::MiniArrow);
+        add(pSub, kCmdPtrArrow, L"迷你主题箭头 (推荐)", ctrl.config().pointerMode == PointerMode::MiniArrow);
+        add(pSub, kCmdPtrDot, L"主题光点指针", ctrl.config().pointerMode == PointerMode::AccentDot);
         add(pSub, kCmdPtrSystem, L"始终保留系统指针 (远程桌面兼容)", ctrl.config().pointerMode == PointerMode::KeepSystem);
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(pSub), L"系统指针模式");
 
@@ -489,9 +586,20 @@ struct Win32App {
         add(fSub, kCmdFps60, L"60 FPS (节能)", ctrl.config().targetFps <= 60);
         add(fSub, kCmdFps120, L"120 FPS (极致丝滑)", ctrl.config().targetFps > 60);
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(fSub), L"刷新率上限");
-        add(menu, kCmdGpuRender,
-            ctrl.gpuBackendActive() ? L"GPU 硬件加速渲染 (D3D12 运行中)" : L"GPU 硬件加速渲染 (推荐)",
-            ctrl.config().gpuRendering);
+        std::wstring gpuLabel;
+        if (!ctrl.gpuHardwareSupported()) {
+            gpuLabel = L"GPU 硬件加速 (未检测到可用设备)";
+        } else if (ctrl.gpuBackendActive()) {
+            std::wstring ad = utf8ToWideLocal(ctrl.gpuAdapterName());
+            gpuLabel = ad.empty()
+                ? L"GPU 硬件加速 (D3D12 运行中)"
+                : (L"GPU 硬件加速 (D3D12 · " + ad + L")");
+        } else {
+            gpuLabel = L"GPU 硬件加速 (可选 · 当前已关闭)";
+        }
+        AppendMenuW(menu, MF_STRING | (ctrl.gpuBackendActive() ? MF_CHECKED : 0) |
+                          (ctrl.gpuHardwareSupported() ? 0 : MF_GRAYED),
+                    kCmdGpuRender, gpuLabel.c_str());
 
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         if (ctrl.activeMeta().supportsCornerStripToggle) {
@@ -523,39 +631,64 @@ struct Win32App {
             if (!ctrl.config().paused) guard.applyPointerMode(ctrl.config().pointerMode, false);
             input.monitor = nullptr;
             refreshIconAndTip();
-            dirty = true;
+            forcePresent = true;
         } else if (cmd >= kCmdVariantBase && cmd < kCmdVariantBase + ctrl.activeMeta().variants.size()) {
             ctrl.setVariant(static_cast<int>(cmd - kCmdVariantBase));
             if (gpuDevice) gpuDevice->trimUnusedTextures();
-            dirty = true;
-        } else if (cmd == kCmdSizeSmall || cmd == kCmdSizeMedium || cmd == kCmdSizeLarge) {
-            ctrl.setScale(cmd == kCmdSizeSmall ? 0.75f : cmd == kCmdSizeLarge ? 1.35f : 1.0f);
-            dirty = true;
+            forcePresent = true;
+        } else if (showCosplayMenu && cmd == kCmdCosplayReset) {
+            ctrl.resetCosplay();
+            if (gpuDevice) gpuDevice->trimUnusedTextures();
+            forcePresent = true;
+        } else if (showCosplayMenu && cmd >= kCmdOutfitBase && cmd < kCmdOutfitBase + 1 + std::min<size_t>(catalog.size(), 38u)) {
+            const UINT off = cmd - kCmdOutfitBase;
+            ctrl.setCosplayOutfit(off == 0 ? std::string{} : catalog[off - 1].id);
+            if (gpuDevice) gpuDevice->trimUnusedTextures();
+            forcePresent = true;
+        } else if (showCosplayMenu && cmd >= kCmdHeadwearBase && cmd < kCmdHeadwearBase + 2 + std::min<size_t>(catalog.size(), 38u)) {
+            const UINT off = cmd - kCmdHeadwearBase;
+            ctrl.setCosplayHeadwear(off == 0 ? std::string{} : (off == 1 ? std::string("none") : catalog[off - 2].id));
+            if (gpuDevice) gpuDevice->trimUnusedTextures();
+            forcePresent = true;
+        } else if (showCosplayMenu && cmd >= kCmdAppendageBase && cmd < kCmdAppendageBase + 2 + std::min<size_t>(catalog.size(), 38u)) {
+            const UINT off = cmd - kCmdAppendageBase;
+            ctrl.setCosplayAppendage(off == 0 ? std::string{} : (off == 1 ? std::string("none") : catalog[off - 2].id));
+            if (gpuDevice) gpuDevice->trimUnusedTextures();
+            forcePresent = true;
+        } else if (cmd == kCmdSizeSmall || cmd == kCmdSizeMedium || cmd == kCmdSizeLarge || cmd == kCmdSizeXLarge) {
+            ctrl.setScale(cmd == kCmdSizeSmall ? 0.60f
+                          : cmd == kCmdSizeLarge ? 1.60f
+                          : cmd == kCmdSizeXLarge ? 2.40f : 1.0f);
+            forcePresent = true;
+        } else if (cmd == kCmdBodyStandard || cmd == kCmdBodyChibi || cmd == kCmdBodyMini) {
+            ctrl.setBodyType(cmd == kCmdBodyStandard ? BodyType::Standard
+                             : cmd == kCmdBodyMini ? BodyType::Mini : BodyType::Chibi);
+            forcePresent = true;
         } else if (cmd == kCmdFollowChase || cmd == kCmdFollowDirect) {
             ctrl.setFollowMode(cmd == kCmdFollowDirect ? FollowMode::Direct : FollowMode::Chase);
-            dirty = true;
+            forcePresent = true;
         } else if (cmd == kCmdSpeedSlow || cmd == kCmdSpeedNormal || cmd == kCmdSpeedFast || cmd == kCmdSpeedTurbo) {
             ctrl.setChaseSpeed(cmd == kCmdSpeedSlow ? 0.60f : cmd == kCmdSpeedFast ? 1.50f : cmd == kCmdSpeedTurbo ? 2.00f : 1.00f);
-            dirty = true;
+            forcePresent = true;
         } else if (cmd == kCmdPtrDot || cmd == kCmdPtrArrow || cmd == kCmdPtrSystem) {
             ctrl.setPointerMode(cmd == kCmdPtrDot ? PointerMode::AccentDot : cmd == kCmdPtrArrow ? PointerMode::MiniArrow : PointerMode::KeepSystem);
             if (!ctrl.config().paused) guard.applyPointerMode(ctrl.config().pointerMode, false);
-            dirty = true;
+            forcePresent = true;
         } else if (cmd == kCmdFps60 || cmd == kCmdFps120) {
             ctrl.setTargetFps(cmd == kCmdFps60 ? 60 : 120);
-            dirty = true;
+            forcePresent = true;
         } else if (cmd == kCmdGpuRender) {
             bool nextGpu = !ctrl.config().gpuRendering;
             ctrl.setGpuRendering(nextGpu);
             applyGpuMode(nextGpu);
         } else if (cmd == kCmdStripBadge) {
             ctrl.setStripCornerBadge(!ctrl.config().stripCornerBadge);
-            dirty = true;
+            forcePresent = true;
         } else if (cmd == kCmdReload) {
             ctrl.reloadThemes();
             guard.setAccentColor(ctrl.activeMeta().accentColor);
             refreshIconAndTip();
-            dirty = true;
+            forcePresent = true;
         } else if (cmd == kCmdStartup) {
             std::string err;
             setStartupEnabled(!ss.enabled, &err);
@@ -588,7 +721,7 @@ struct Win32App {
         }
         if (self && w == self->hwnd) {
             if (msg == WM_INPUT && !self->ctrl.config().paused) {
-                self->input.handleRaw(reinterpret_cast<HRAWINPUT>(lp), steadySeconds(), self->dirty);
+                self->input.handleRaw(reinterpret_cast<HRAWINPUT>(lp), steadySeconds(), self->inputWake);
                 return 0;
             }
             if (msg == WM_HOTKEY && wp == kHotkeyPause) { self->togglePause(); return 0; }
@@ -599,7 +732,7 @@ struct Win32App {
                 else if (lp == WM_LBUTTONDBLCLK) self->togglePause();
                 return 0;
             }
-            if (msg == WM_DISPLAYCHANGE || msg == WM_DPICHANGED) { self->input.monitor = nullptr; self->dirty = true; return 0; }
+            if (msg == WM_DISPLAYCHANGE || msg == WM_DPICHANGED) { self->input.monitor = nullptr; self->forcePresent = true; return 0; }
             if (msg == self->taskbarMsg) { Shell_NotifyIconW(NIM_ADD, &self->tray); return 0; }
             if (msg == WM_CLOSE || msg == WM_ENDSESSION || msg == WM_QUERYENDSESSION) {
                 self->guard.restore();
@@ -953,6 +1086,10 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
 
     ControllerOptions cOpts{};
     cOpts.themeOverride = opts.themeOverride;
+    cOpts.outfitOverride = opts.outfitOverride;
+    cOpts.headwearOverride = opts.headwearOverride;
+    cOpts.appendageOverride = opts.appendageOverride;
+    cOpts.bodyTypeOverride = opts.bodyTypeOverride;
     cOpts.variantOverride = opts.variantOverride;
     cOpts.sizeOverride = opts.sizeOverride;
     cOpts.fpsOverride = opts.fpsOverride;
@@ -1050,8 +1187,8 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
             if (app.quit) break;
 
             double now = steadySeconds();
-            HotReloadEvents hr = app.ctrl.pollHotReload(now);
-            if (hr.themesChanged || hr.configChanged) {
+            HotReloadEvents hrEvents = app.ctrl.pollHotReload(now);
+            if (hrEvents.themesChanged || hrEvents.configChanged) {
                 app.applyGpuMode(app.ctrl.config().gpuRendering);
                 if (app.gpuDevice) app.gpuDevice->trimUnusedTextures();
                 app.guard.setAccentColor(app.ctrl.activeMeta().accentColor);
@@ -1065,11 +1202,19 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
                 }
                 app.input.monitor = nullptr;
                 app.refreshIconAndTip();
-                app.dirty = true;
+                app.forcePresent = true;
             }
             if (!app.ctrl.config().paused) {
-                double minInt = 1.0 / static_cast<double>(std::max(30, app.ctrl.config().targetFps));
-                if (app.dirty) { deadline = std::min(deadline, now); app.dirty = false; }
+                const double effMaxFps = std::max(30.0, std::min(static_cast<double>(app.ctrl.config().targetFps), app.input.monitorHz));
+                const double minInt = 1.0 / effMaxFps;
+                if (app.forcePresent) {
+                    deadline = std::min(deadline, now);
+                    app.forcePresent = false;
+                    app.inputWake = false;
+                } else if (app.inputWake) {
+                    deadline = std::min(deadline, lastTick + minInt);
+                    app.inputWake = false;
+                }
                 if (now >= deadline) {
                     double dt = clampf(static_cast<float>(now - lastTick), 0.001f, 0.1f);
                     bool monChanged = false;
@@ -1083,16 +1228,38 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
                     app.guard.applyPointerMode(app.ctrl.config().pointerMode, false);
 
                     FrameOutput fo = app.ctrl.stepFrame(snap, dt, app.charOverlay.isGpuActive());
-                    if (fo.propReq.visible) app.propOverlay.present(app.ctrl.propCanvas(), fo.propReq.screenX, fo.propReq.screenY, fo.propReq.alpha, fo.propReq.pixelsDirty);
-                    else app.propOverlay.hide();
-                    if (fo.charReq.visible) {
-                        if (app.charOverlay.isGpuActive() && app.ctrl.hasCharGpuScene()) {
-                            app.charOverlay.presentScene(app.ctrl.charGpuScene(), fo.charReq.screenX, fo.charReq.screenY, fo.charReq.pixelsDirty);
+                    bool gpuFailed = (app.charOverlay.isGpuActive() && app.gpuDevice && !app.gpuDevice->isAvailable());
+                    if (!gpuFailed) {
+                        if (fo.propReq.visible) {
+                            if (!app.propOverlay.present(app.ctrl.propCanvas(), fo.propReq.screenX, fo.propReq.screenY, fo.propReq.alpha, fo.propReq.pixelsDirty) &&
+                                app.propOverlay.isGpuActive()) {
+                                gpuFailed = true;
+                            }
                         } else {
-                            app.charOverlay.present(app.ctrl.charCanvas(), fo.charReq.screenX, fo.charReq.screenY, fo.charReq.alpha, fo.charReq.pixelsDirty);
+                            app.propOverlay.hide();
                         }
-                    } else {
-                        app.charOverlay.hide();
+                    }
+                    if (!gpuFailed) {
+                        if (fo.charReq.visible) {
+                            if (app.charOverlay.isGpuActive() && app.ctrl.hasCharGpuScene()) {
+                                if (!app.charOverlay.presentScene(app.ctrl.charGpuScene(), fo.charReq.screenX, fo.charReq.screenY, fo.charReq.pixelsDirty)) {
+                                    gpuFailed = true;
+                                }
+                            } else if (!app.charOverlay.present(app.ctrl.charCanvas(), fo.charReq.screenX, fo.charReq.screenY, fo.charReq.alpha, fo.charReq.pixelsDirty) &&
+                                       app.charOverlay.isGpuActive()) {
+                                gpuFailed = true;
+                            }
+                        } else {
+                            app.charOverlay.hide();
+                        }
+                    }
+                    if (gpuFailed) {
+                        app.applyGpuMode(false);
+                        FrameOutput fb = app.ctrl.stepFrame(snap, 0.001, false);
+                        if (fb.propReq.visible) app.propOverlay.present(app.ctrl.propCanvas(), fb.propReq.screenX, fb.propReq.screenY, fb.propReq.alpha, true);
+                        else app.propOverlay.hide();
+                        if (fb.charReq.visible) app.charOverlay.present(app.ctrl.charCanvas(), fb.charReq.screenX, fb.charReq.screenY, fb.charReq.alpha, true);
+                        else app.charOverlay.hide();
                     }
 
                     if (now - app.lastTopmost >= 2.0) {
@@ -1132,16 +1299,19 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
                             app.guard.applyPointerMode(app.ctrl.config().pointerMode, false);
                         }
                     }
-                    if (uFlags.themeChanged || uFlags.variantChanged || uFlags.reloadedThemes) {
+                    if (uFlags.themeChanged || uFlags.variantChanged || uFlags.cosplayChanged || uFlags.reloadedThemes) {
                         if (app.gpuDevice) app.gpuDevice->trimUnusedTextures();
+                        app.forcePresent = true;
                     }
                     if (uFlags.gpuModeToggled) {
                         app.applyGpuMode(app.ctrl.config().gpuRendering);
+                        app.settingsWin.requestImmediateRedraw();
+                        lastUiTick = 0.0;
                     }
                     if (uFlags.themeChanged || uFlags.reloadedThemes) {
                         app.guard.setAccentColor(app.ctrl.activeMeta().accentColor);
                         app.refreshIconAndTip();
-                        app.dirty = true;
+                        app.forcePresent = true;
                     }
                     if (uFlags.pointerSizeChanged) {
                         app.guard.setPointerScale(app.ctrl.config().pointerScale);
@@ -1157,7 +1327,7 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
                             app.propOverlay.hide();
                         } else {
                             app.guard.applyPointerMode(app.ctrl.config().pointerMode, false);
-                            app.dirty = true;
+                            app.forcePresent = true;
                         }
                         app.refreshIconAndTip();
                     }

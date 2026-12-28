@@ -33,13 +33,23 @@ ac::platform::LaunchOptions parseArgs(const std::vector<std::string>& args) {
         } else if (a == "--themes" && i + 1 < args.size()) opts.updateStagedThemes = args[++i];
         else if (a == "--relaunch-settings") opts.updateRelaunchSettings = true;
         else if (a == "--theme" && i + 1 < args.size()) opts.themeOverride = args[++i];
+        else if (a == "--outfit" && i + 1 < args.size()) opts.outfitOverride = args[++i];
+        else if (a == "--headwear" && i + 1 < args.size()) opts.headwearOverride = args[++i];
+        else if (a == "--appendage" && i + 1 < args.size()) opts.appendageOverride = args[++i];
+        else if (a == "--body-type" && i + 1 < args.size()) {
+            const std::string& bv = args[++i];
+            if (bv == "standard" || bv == "0") opts.bodyTypeOverride = 0;
+            else if (bv == "chibi" || bv == "1") opts.bodyTypeOverride = 1;
+            else if (bv == "mini" || bv == "2") opts.bodyTypeOverride = 2;
+        }
         else if (a == "--variant" && i + 1 < args.size()) opts.variantOverride = std::atoi(args[++i].c_str());
         else if (a == "--fps" && i + 1 < args.size()) opts.fpsOverride = std::atoi(args[++i].c_str());
         else if (a == "--size" && i + 1 < args.size()) {
             const std::string& sv = args[++i];
-            if (sv == "small") opts.sizeOverride = 0.75f;
+            if (sv == "small") opts.sizeOverride = 0.60f;
             else if (sv == "medium") opts.sizeOverride = 1.0f;
-            else if (sv == "large") opts.sizeOverride = 1.35f;
+            else if (sv == "large") opts.sizeOverride = 1.60f;
+            else if (sv == "xlarge") opts.sizeOverride = 2.40f;
             else opts.sizeOverride = static_cast<float>(std::atof(sv.c_str()));
         } else if (a == "--pointer" && i + 1 < args.size()) {
             const std::string& pv = args[++i];

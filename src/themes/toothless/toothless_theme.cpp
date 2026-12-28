@@ -63,7 +63,7 @@ ThemeMetadata ToothlessTheme::metadata() const {
 
 bool ToothlessTheme::initialize(const ThemeRuntimeOptions& opts) {
     variantIndex_ = std::clamp(opts.variantIndex, 0, 1);
-    scale_ = clampf(opts.scale, 0.30f, 3.0f);
+    scale_ = clampf(opts.scale, 0.25f, 4.5f);
     chaseSpeed_ = clampf(opts.chaseSpeed, 0.40f, 2.50f);
     followMode_ = opts.followMode;
     offset_ = opts.offset;
@@ -76,7 +76,7 @@ void ToothlessTheme::setVariant(int index) {
 }
 
 void ToothlessTheme::setScale(float scale) {
-    scale_ = clampf(scale, 0.30f, 3.0f);
+    scale_ = clampf(scale, 0.25f, 4.5f);
 }
 
 void ToothlessTheme::onMonitorChanged(const RectI& area, float dpiScale, Vec2 cursorPos) {
@@ -140,15 +140,33 @@ void ToothlessTheme::update(const InputSnapshot& input, double dtRaw) {
         actionStart_ = animTime_;
         actionUntil_ = animTime_ + 2.2;
     }
-    if (input.wheelDelta != 0) {
+    const int wy = input.effectiveWheelY();
+    const int wx = input.effectiveWheelX();
+    if (wy != 0) {
+        twirl_.reset();
+        flip_.trigger(wy, 0.62f);
         activeAction_ = DragonState::BarrelRoll;
         actionStart_ = animTime_;
-        actionUntil_ = animTime_ + 0.68;
+        actionUntil_ = animTime_ + flip_.duration;
+    } else if (wx != 0) {
+        flip_.reset();
+        twirl_.trigger(wx, 0.56f);
+        activeAction_ = DragonState::WheelSpin;
+        actionStart_ = animTime_;
+        actionUntil_ = animTime_ + twirl_.duration;
     }
     if (input.shakeTriggered) {
         activeAction_ = DragonState::SpinFall;
         actionStart_ = animTime_;
         actionUntil_ = animTime_ + 2.4;
+    }
+
+    flip_.step(dt);
+    twirl_.step(dt);
+    if (activeAction_ == DragonState::BarrelRoll) {
+        actionUntil_ = flip_.isActive() ? (animTime_ + std::max(0.01f, flip_.duration - flip_.elapsed)) : animTime_;
+    } else if (activeAction_ == DragonState::WheelSpin) {
+        actionUntil_ = twirl_.isActive() ? (animTime_ + std::max(0.01f, twirl_.duration - twirl_.elapsed)) : animTime_;
     }
 
     bool actionActive = (animTime_ < actionUntil_);
@@ -158,7 +176,8 @@ void ToothlessTheme::update(const InputSnapshot& input, double dtRaw) {
                               chaseOut_.atHome && input.quietSeconds >= 1.6);
     bool lockMove = (actionActive && (activeAction_ == DragonState::SpinFall ||
                                       activeAction_ == DragonState::Dance ||
-                                      activeAction_ == DragonState::BarrelRoll)) ||
+                                      activeAction_ == DragonState::BarrelRoll ||
+                                      activeAction_ == DragonState::WheelSpin)) ||
                     sleepingOrSitting;
 
     ChaseInput cin{};
@@ -207,6 +226,7 @@ void ToothlessTheme::update(const InputSnapshot& input, double dtRaw) {
     if (state_ == DragonState::FlySprint || state_ == DragonState::DragOrb ||
         state_ == DragonState::BarrelRoll || state_ == DragonState::PounceAir) wingTgt = 1.0f;
     else if (state_ == DragonState::Dance) wingTgt = 0.92f;
+    else if (state_ == DragonState::WheelSpin) wingTgt = 0.85f;
     else if (state_ == DragonState::SkidTurn) wingTgt = 0.78f;
     else if (state_ == DragonState::PouncePlasma) wingTgt = 0.65f;
     else if (state_ == DragonState::SpinFall) wingTgt = 0.55f;
@@ -276,8 +296,10 @@ void ToothlessTheme::update(const InputSnapshot& input, double dtRaw) {
 
 double ToothlessTheme::recommendedHz(int maxFps) const {
     if (orbActive_ || particles_.hasAlive() || speed_ > 25.0f * dpiScale_ ||
+        flip_.isActive() || twirl_.isActive() ||
         state_ == DragonState::PouncePlasma || state_ == DragonState::Dance ||
-        state_ == DragonState::BarrelRoll || state_ == DragonState::SpinFall) {
+        state_ == DragonState::BarrelRoll || state_ == DragonState::WheelSpin ||
+        state_ == DragonState::SpinFall) {
         return static_cast<double>(std::min(maxFps, 120));
     }
     if (state_ == DragonState::Sleep) return 15.0;
@@ -445,12 +467,23 @@ ToothlessTheme::DragonPose ToothlessTheme::evalPose(DragonState st, float t, flo
         p.shadowScale = 0.86f;
         break;
     case DragonState::BarrelRoll: {
-        float u = clampf(static_cast<float>((t - actionStart_) / 0.68), 0.0f, 1.0f);
-        p.pitch = smoothstep(0.0f, 1.0f, u) * kTau;
-        p.wingSpread = 1.0f;
-        p.wingFlap = 0.15f;
-        p.root.y = 16.0f;
-        p.shadowScale = 0.82f;
+        const float arc = flip_.hopArc();
+        p.pitch = flip_.angle;
+        p.wingSpread = 0.92f;
+        p.wingFlap = 0.25f * std::sin(flip_.angle);
+        p.root.y = 10.0f + 26.0f * arc;
+        p.shadowScale = 1.0f - 0.26f * arc;
+        p.shadowAlpha = 1.0f - 0.30f * arc;
+        break;
+    }
+    case DragonState::WheelSpin: {
+        const float arc = twirl_.hopArc();
+        p.yaw += twirl_.angle;
+        p.roll = -twirl_.dir * 0.24f * arc;
+        p.root.y = 10.0f * arc;
+        p.wingSpread = 0.85f;
+        p.wingFlap = 0.22f * std::sin(twirl_.angle);
+        p.tailSide = -twirl_.dir * 0.55f * arc;
         break;
     }
     case DragonState::SpinFall: {

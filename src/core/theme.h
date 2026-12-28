@@ -21,6 +21,7 @@ struct ThemeMetadata {
     std::vector<ThemeVariantInfo> variants;
     ColorF accentColor = ColorF::fromHex(0xFF8FAB);
     bool supportsCornerStripToggle = false;
+    bool supportsCosplay = false;
 };
 
 struct ThemeRuntimeOptions {
@@ -30,6 +31,10 @@ struct ThemeRuntimeOptions {
     FollowMode followMode = FollowMode::Chase;
     Vec2 offset{0.0f, 0.0f};
     bool stripCornerBadge = true;
+    std::string cosplayOutfit;
+    std::string cosplayHeadwear;
+    std::string cosplayAppendage;
+    BodyType bodyType = BodyType::Chibi;
     std::filesystem::path packDir;
     PngDecodeFn pngDecoder;
 };
@@ -47,6 +52,11 @@ public:
     virtual void setFollowMode(FollowMode mode) { (void)mode; }
     virtual void setOffset(Vec2 offset) { (void)offset; }
     virtual void setStripCornerBadge(bool enabled) { (void)enabled; }
+    virtual void setCosplay(const std::string& outfitId, const std::string& headwearId,
+                            const std::string& appendageId = "") {
+        (void)outfitId; (void)headwearId; (void)appendageId;
+    }
+    virtual void setBodyType(BodyType bodyType) { (void)bodyType; }
     virtual void onMonitorChanged(const RectI& area, float dpiScale, Vec2 cursorPos) = 0;
 
     virtual void update(const InputSnapshot& input, double dt) = 0;

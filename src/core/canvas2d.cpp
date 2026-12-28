@@ -128,6 +128,41 @@ std::vector<uint8_t> zlibStore(const uint8_t* raw, size_t len) {
     return z;
 }
 
+float warpBodyV(float vIn, float bodyMode) {
+    constexpr float kSrcNeck = 0.54f;
+    constexpr float kSrcKnee = 0.81f;
+    const bool isMini = (bodyMode >= 1.5f);
+    const float dstNeck = isMini ? 0.69f : 0.63f;
+    const float dstKnee = isMini ? 0.89f : 0.86f;
+
+    const float sHead = vIn * (kSrcNeck / dstNeck);
+    const float sTorso = kSrcNeck + (vIn - dstNeck) * ((kSrcKnee - kSrcNeck) / (dstKnee - dstNeck));
+    const float sLeg = kSrcKnee + (vIn - dstKnee) * ((1.0f - kSrcKnee) / (1.0f - dstKnee));
+
+    const float b1 = smoothstep(dstNeck - 0.055f, dstNeck + 0.055f, vIn);
+    const float b2 = smoothstep(dstKnee - 0.045f, dstKnee + 0.045f, vIn);
+    return clampf(lerpf(lerpf(sHead, sTorso, b1), sLeg, b2), 0.0f, 0.9999f);
+}
+
+void warpBodyCoords(float uIn, float vIn, float uPivot, float bodyMode, float bodyWidthPad,
+                    float& outU, float& outV) {
+    const bool isMini = (bodyMode >= 1.5f);
+    const float dstNeck = isMini ? 0.69f : 0.63f;
+    const float dstKnee = isMini ? 0.89f : 0.86f;
+    const float headSx = isMini ? 1.26f : 1.16f;
+    const float torsoSx = isMini ? 0.95f : 1.00f;
+    const float legSx = isMini ? 0.92f : 0.96f;
+    const float cheekBoost = isMini ? 0.045f : 0.032f;
+
+    const float sv = warpBodyV(vIn, bodyMode);
+    const float wNeck = smoothstep(dstNeck - 0.07f, dstNeck + 0.07f, vIn);
+    const float wKnee = smoothstep(dstKnee - 0.05f, dstKnee + 0.05f, vIn);
+    const float cheek = std::sin(clampf((sv - 0.34f) / 0.20f, 0.0f, 1.0f) * kPi) * cheekBoost;
+    const float rowBodySx = lerpf(lerpf(headSx + cheek, torsoSx, wNeck), legSx, wKnee);
+    outU = uPivot + (uIn - uPivot) * (bodyWidthPad / std::max(0.4f, rowBodySx));
+    outV = sv;
+}
+
 } // namespace
 
 // ---------- Mat2D ----------
@@ -1027,13 +1062,14 @@ void SpriteSurfaceMap::buildFromPbgra(int w, int h, const uint8_t* pbgra) {
     float hSmooth[N]{};
     const float invDNorm = 1.0f / std::max(4.0f, dMax * 0.82f);
     const float spanY = static_cast<float>(std::max(1, maxY - minY));
-    for (int y = 0; y < D; ++y) {
+    auto rowFullness = [&](int y) -> float {
         float vNorm = clampf(static_cast<float>(y - minY) / spanY, 0.0f, 1.0f);
-        float fullness = 1.0f;
-        if (vNorm > 0.54f) {
-            float t = clampf((vNorm - 0.54f) / 0.34f, 0.0f, 1.0f);
-            fullness = (t < 0.5f) ? lerpf(1.00f, 0.88f, t * 2.0f) : lerpf(0.88f, 0.50f, (t - 0.5f) * 2.0f);
-        }
+        if (vNorm <= 0.54f) return 1.0f;
+        float t = clampf((vNorm - 0.54f) / 0.34f, 0.0f, 1.0f);
+        return (t < 0.5f) ? lerpf(1.00f, 0.88f, t * 2.0f) : lerpf(0.88f, 0.50f, (t - 0.5f) * 2.0f);
+    };
+    for (int y = 0; y < D; ++y) {
+        float fullness = rowFullness(y);
         for (int x = 0; x < D; ++x) {
             int idx = y * D + x;
             float dn = clampf(d2[idx] * invDNorm, 0.0f, 1.0f);
@@ -1071,6 +1107,7 @@ void SpriteSurfaceMap::buildFromPbgra(int w, int h, const uint8_t* pbgra) {
     for (int y = 0; y < D; ++y) {
         int ym = std::max(0, y - 1);
         int yp = std::min(D - 1, y + 1);
+        float fullness = rowFullness(y);
         for (int x = 0; x < D; ++x) {
             int xm = std::max(0, x - 1);
             int xp = std::min(D - 1, x + 1);
@@ -1084,7 +1121,10 @@ void SpriteSurfaceMap::buildFromPbgra(int w, int h, const uint8_t* pbgra) {
             nx *= invLen;
             ny *= invLen;
             nz *= invLen;
-            float depth = hSmooth[idx] * smoothstep(0.10f, 0.50f, alpha64[idx]);
+            // Bounded-slope curve avoids infinite d(depth)/du at silhouette edges;
+            // normals still come from smoothed dome hSmooth.
+            float dn = clampf(d2[idx] * invDNorm, 0.0f, 1.0f);
+            float depth = dn * (2.0f - dn) * fullness * smoothstep(0.10f, 0.50f, alpha64[idx]);
 
             uint8_t* dst = data.data() + static_cast<size_t>(idx) * 4;
             dst[0] = static_cast<uint8_t>(std::clamp(static_cast<int>(std::round((nx * 0.5f + 0.5f) * 255.0f)), 0, 255));
@@ -1156,10 +1196,19 @@ void Canvas2D::drawPbgraBlit(const uint8_t* src, int sw, int sh, RectF dstLocal,
     Mat2D inv;
     if (!current_.invert(inv)) return;
 
+    const SpriteVolumetricParams& vol = opts.volumetric;
+    const bool hasBodyWarp = (vol.bodyMode > 0.5f);
     float padX = 0.0f;
     if (opts.rowWarps && opts.rowWarpCount > 0) {
         for (int i = 0; i < opts.rowWarpCount; ++i) {
             padX = std::max(padX, std::abs(opts.rowWarps[i].dxLocal) + dstW * std::abs(opts.rowWarps[i].scaleX - 1.0f) * 0.55f);
+        }
+    }
+    if (hasBodyWarp) {
+        const float maxBodySx = (vol.bodyMode >= 1.5f) ? 1.31f : 1.20f;
+        const float ratio = maxBodySx / std::max(0.4f, vol.bodyWidthPad);
+        if (ratio > 1.0f) {
+            padX += dstW * (ratio - 1.0f) * 0.75f;
         }
     }
 
@@ -1179,13 +1228,91 @@ void Canvas2D::drawPbgraBlit(const uint8_t* src, int sw, int sh, RectF dstLocal,
     if (alphaQ <= 0) return;
     const int desatQ = std::clamp(static_cast<int>(std::round(clampf(opts.desaturate, 0.0f, 1.0f) * 255.0f)), 0, 255);
     const bool hasWarp = (opts.rowWarps && opts.rowWarpCount > 0);
-    const SpriteVolumetricParams& vol = opts.volumetric;
     const bool hasVol = (vol.surface && vol.surface->valid());
     const uint8_t* surfData = hasVol ? vol.surface->data.data() : nullptr;
     const float centerLocalX = (dstLocal.left + dstLocal.right) * 0.5f;
+    const float uPivot = clampf(-dstLocal.left * invDstW, 0.25f, 0.75f);
 
     auto sharpFrac = [](float f, float sharpness) -> float {
         return clampf((f - 0.5f) * sharpness + 0.5f, 0.0f, 1.0f);
+    };
+
+    auto sampleSurfDepth = [&](float sampleU, float sampleV) -> float {
+        constexpr int kDim = SpriteSurfaceMap::kDim;
+        constexpr int kMaxIdx = kDim - 1;
+        constexpr float kDimF = static_cast<float>(kDim);
+        float fx = sampleU * kDimF - 0.5f;
+        float fy = sampleV * kDimF - 0.5f;
+        int ix0 = static_cast<int>(std::floor(fx));
+        int iy0 = static_cast<int>(std::floor(fy));
+        float tx = fx - static_cast<float>(ix0);
+        float ty = fy - static_cast<float>(iy0);
+        int xA = std::clamp(ix0, 0, kMaxIdx);
+        int xB = std::clamp(ix0 + 1, 0, kMaxIdx);
+        int yA = std::clamp(iy0, 0, kMaxIdx);
+        int yB = std::clamp(iy0 + 1, 0, kMaxIdx);
+        float d00 = static_cast<float>(surfData[(static_cast<size_t>(yA) * kDim + xA) * 4 + 3]);
+        float d10 = static_cast<float>(surfData[(static_cast<size_t>(yA) * kDim + xB) * 4 + 3]);
+        float d01 = static_cast<float>(surfData[(static_cast<size_t>(yB) * kDim + xA) * 4 + 3]);
+        float d11 = static_cast<float>(surfData[(static_cast<size_t>(yB) * kDim + xB) * 4 + 3]);
+        return lerpf(lerpf(d00, d10, tx), lerpf(d01, d11, tx), ty) * (1.0f / 255.0f);
+    };
+
+    auto sampleColor = [&](float sampleU, float sampleV,
+                           uint32_t& outB, uint32_t& outG, uint32_t& outR, uint32_t& outA) {
+        outB = 0; outG = 0; outR = 0; outA = 0;
+        if (opts.filter == SpriteFilterMode::Nearest) {
+            int ix = std::clamp(static_cast<int>(sampleU * sw), 0, sw - 1);
+            int iy = std::clamp(static_cast<int>(sampleV * sh), 0, sh - 1);
+            const uint8_t* p = src + (static_cast<size_t>(iy) * sw + ix) * 4;
+            outB = p[0]; outG = p[1]; outR = p[2]; outA = p[3];
+            return;
+        }
+        float fx = sampleU * sw - 0.5f;
+        float fy = sampleV * sh - 0.5f;
+        int ix0 = static_cast<int>(fx + 1024.0f) - 1024;
+        int iy0 = static_cast<int>(fy + 1024.0f) - 1024;
+        float tx = fx - static_cast<float>(ix0);
+        float ty = fy - static_cast<float>(iy0);
+        if (opts.filter == SpriteFilterMode::SharpBilinear) {
+            tx = sharpFrac(tx, dstPxPerSrcX);
+            ty = sharpFrac(ty, dstPxPerSrcY);
+        }
+        int txQ = static_cast<int>(tx * 256.0f + 0.5f);
+        int tyQ = static_cast<int>(ty * 256.0f + 0.5f);
+        int invTx = 256 - txQ;
+        int invTy = 256 - tyQ;
+        int w00 = (invTx * invTy) >> 8;
+        int w10 = (txQ * invTy) >> 8;
+        int w01 = (invTx * tyQ) >> 8;
+        int w11 = 256 - w00 - w10 - w01;
+
+        const int ix1 = ix0 + 1;
+        const int iy1 = iy0 + 1;
+        if (ix0 >= 0 && iy0 >= 0 && ix1 < sw && iy1 < sh) {
+            const uint8_t* p00 = src + (static_cast<size_t>(iy0) * sw + ix0) * 4;
+            const uint8_t* p10 = p00 + 4;
+            const uint8_t* p01 = p00 + static_cast<size_t>(sw) * 4;
+            const uint8_t* p11 = p01 + 4;
+            outB = (p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11 + 128) >> 8;
+            outG = (p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11 + 128) >> 8;
+            outR = (p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11 + 128) >> 8;
+            outA = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11 + 128) >> 8;
+            return;
+        }
+        auto addTap = [&](int sx, int sy_, int wgt) {
+            if (wgt <= 0 || sx < 0 || sy_ < 0 || sx >= sw || sy_ >= sh) return;
+            const uint8_t* p = src + (static_cast<size_t>(sy_) * sw + sx) * 4;
+            outB += p[0] * wgt; outG += p[1] * wgt; outR += p[2] * wgt; outA += p[3] * wgt;
+        };
+        addTap(ix0, iy0, w00);
+        addTap(ix1, iy0, w10);
+        addTap(ix0, iy1, w01);
+        addTap(ix1, iy1, w11);
+        outB = (outB + 128) >> 8;
+        outG = (outG + 128) >> 8;
+        outR = (outR + 128) >> 8;
+        outA = (outA + 128) >> 8;
     };
 
     // Base world-space key light (upper-left-front).
@@ -1226,6 +1353,9 @@ void Canvas2D::drawPbgraBlit(const uint8_t* src, int sw, int sh, RectF dstLocal,
         int32_t rowAoQ = 256;
         if (hasVol) {
             float vRow = clampf(v + 0.5f * static_cast<float>(x1 - x0) * dvDx, 0.0f, 1.0f);
+            if (hasBodyWarp) {
+                vRow = warpBodyV(vRow, vol.bodyMode);
+            }
             float headW = 1.0f - smoothstep(vol.neckV - 0.11f, vol.neckV + 0.11f, vRow);
             float footAnchor = 1.0f - smoothstep(0.84f, 0.98f, vRow);
             float rowYaw = clampf(lerpf(vol.bodyYawRad, vol.headYawRad, headW) * footAnchor, -0.75f, 0.75f);
@@ -1264,28 +1394,32 @@ void Canvas2D::drawPbgraBlit(const uint8_t* src, int sw, int sh, RectF dstLocal,
         for (int x = x0; x <= x1; ++x, dp += 4, u += duDx, v += dvDx) {
             if (v < 0.0f || v >= 1.0f) continue;
 
-            float su = u;
+            float bu = u;
+            float bv = v;
+            if (hasBodyWarp) {
+                warpBodyCoords(u, v, uPivot, vol.bodyMode, vol.bodyWidthPad, bu, bv);
+                if (bu < 0.0f || bu >= 1.0f) continue;
+            }
+
+            float su = bu;
             if (hasWarp) {
-                int wIdx = std::clamp(static_cast<int>(v * opts.rowWarpCount), 0, opts.rowWarpCount - 1);
+                int wIdx = std::clamp(static_cast<int>(bv * opts.rowWarpCount), 0, opts.rowWarpCount - 1);
                 const SpriteRowWarp& rw = opts.rowWarps[wIdx];
-                float lx = dstLocal.left + u * dstW - rw.dxLocal;
+                float lx = dstLocal.left + bu * dstW - rw.dxLocal;
                 float invSx = 1.0f / std::max(0.25f, rw.scaleX);
                 su = ((centerLocalX + (lx - centerLocalX) * invSx) - dstLocal.left) * invDstW;
             }
             if (su < 0.0f || su >= 1.0f) continue;
 
-            float sv = v;
-            const uint8_t* surfPx = nullptr;
+            const float u0 = su;
+            const float v0 = bv;
+            float sv = v0;
+            float dNorm = 0.0f;
             if (hasVol) {
-                int sx64 = static_cast<int>(su * 64.0f) & 63;
-                int sy64 = static_cast<int>(sv * 64.0f) & 63;
-                surfPx = surfData + ((static_cast<size_t>(sy64) << 6) + sx64) * 4;
-                uint8_t depthU8 = surfPx[3];
-                if (depthU8 != 0) {
-                    float dNorm = static_cast<float>(depthU8) * (1.0f / 255.0f);
-                    su -= dNorm * rowPU;
-                    sv += dNorm * rowPV;
-                    if (su < 0.0f || su >= 1.0f || sv < 0.0f || sv >= 1.0f) continue;
+                dNorm = sampleSurfDepth(u0, v0);
+                if (dNorm > 0.0f) {
+                    su = clampf(u0 - dNorm * rowPU, 0.0005f, 0.9995f);
+                    sv = clampf(v0 + dNorm * rowPV, 0.0005f, 0.9995f);
                 }
             }
 
@@ -1297,57 +1431,15 @@ void Canvas2D::drawPbgraBlit(const uint8_t* src, int sw, int sh, RectF dstLocal,
             const uint32_t ea = (mQ == 255u) ? static_cast<uint32_t>(alphaQ) : ((static_cast<uint32_t>(alphaQ) * mQ + 127u) / 255u);
 
             uint32_t sb = 0, sg = 0, sr = 0, sa = 0;
-            if (opts.filter == SpriteFilterMode::Nearest) {
-                int ix = std::clamp(static_cast<int>(su * sw), 0, sw - 1);
-                int iy = std::clamp(static_cast<int>(sv * sh), 0, sh - 1);
-                const uint8_t* p = src + (static_cast<size_t>(iy) * sw + ix) * 4;
-                sb = p[0]; sg = p[1]; sr = p[2]; sa = p[3];
-            } else {
-                float fx = su * sw - 0.5f;
-                float fy = sv * sh - 0.5f;
-                int ix0 = static_cast<int>(fx + 1024.0f) - 1024;
-                int iy0 = static_cast<int>(fy + 1024.0f) - 1024;
-                float tx = fx - static_cast<float>(ix0);
-                float ty = fy - static_cast<float>(iy0);
-                if (opts.filter == SpriteFilterMode::SharpBilinear) {
-                    tx = sharpFrac(tx, dstPxPerSrcX);
-                    ty = sharpFrac(ty, dstPxPerSrcY);
-                }
-                int txQ = static_cast<int>(tx * 256.0f + 0.5f);
-                int tyQ = static_cast<int>(ty * 256.0f + 0.5f);
-                int invTx = 256 - txQ;
-                int invTy = 256 - tyQ;
-                int w00 = (invTx * invTy) >> 8;
-                int w10 = (txQ * invTy) >> 8;
-                int w01 = (invTx * tyQ) >> 8;
-                int w11 = 256 - w00 - w10 - w01;
-
-                const int ix1 = ix0 + 1;
-                const int iy1 = iy0 + 1;
-                if (ix0 >= 0 && iy0 >= 0 && ix1 < sw && iy1 < sh) {
-                    const uint8_t* p00 = src + (static_cast<size_t>(iy0) * sw + ix0) * 4;
-                    const uint8_t* p10 = p00 + 4;
-                    const uint8_t* p01 = p00 + static_cast<size_t>(sw) * 4;
-                    const uint8_t* p11 = p01 + 4;
-                    sb = (p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11 + 128) >> 8;
-                    sg = (p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11 + 128) >> 8;
-                    sr = (p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11 + 128) >> 8;
-                    sa = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11 + 128) >> 8;
-                } else {
-                    auto addTap = [&](int sx, int sy_, int wgt) {
-                        if (wgt <= 0 || sx < 0 || sy_ < 0 || sx >= sw || sy_ >= sh) return;
-                        const uint8_t* p = src + (static_cast<size_t>(sy_) * sw + sx) * 4;
-                        sb += p[0] * wgt; sg += p[1] * wgt; sr += p[2] * wgt; sa += p[3] * wgt;
-                    };
-                    addTap(ix0, iy0, w00);
-                    addTap(ix1, iy0, w10);
-                    addTap(ix0, iy1, w01);
-                    addTap(ix1, iy1, w11);
-                    sb = (sb + 128) >> 8;
-                    sg = (sg + 128) >> 8;
-                    sr = (sr + 128) >> 8;
-                    sa = (sa + 128) >> 8;
-                }
+            sampleColor(su, sv, sb, sg, sr, sa);
+            if (hasVol && dNorm > 0.0f && sa < 235u) {
+                uint32_t bb = 0, bg = 0, br = 0, ba = 0;
+                sampleColor(u0, v0, bb, bg, br, ba);
+                const uint32_t invCa = 255u - sa;
+                sb = std::min(255u, sb + ((bb * invCa + 127u) / 255u));
+                sg = std::min(255u, sg + ((bg * invCa + 127u) / 255u));
+                sr = std::min(255u, sr + ((br * invCa + 127u) / 255u));
+                sa = std::min(255u, sa + ((ba * invCa + 127u) / 255u));
             }
 
             if (sa == 0) continue;

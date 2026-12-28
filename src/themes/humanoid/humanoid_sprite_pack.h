@@ -72,6 +72,35 @@ struct HumanoidSpec {
     bool hasAniFallback = false;
 };
 
+enum class AppendageKind : uint8_t {
+    None = 0,
+    WhaleTail,
+    DragonWingsTail,
+    CatTail
+};
+
+struct HumanoidSubLayer {
+    SpriteMipChain mips;
+    SpriteSurfaceMap surface;
+    uint64_t colorTexId = 0;
+    uint64_t surfaceTexId = 0;
+    float offsetX = 0.0f; // Cropped sub-layer top-left inside main sprite mip-0 canvas
+    float offsetY = 0.0f;
+    float rootX = 0.0f;   // Source mip-0 px coordinate inside main sprite canvas
+    float rootY = 0.0f;
+    bool valid() const { return mips.valid(); }
+    void clear() {
+        mips.levels.clear();
+        mips.levels.shrink_to_fit();
+        surface.data.clear();
+        surface.data.shrink_to_fit();
+        colorTexId = 0;
+        surfaceTexId = 0;
+        offsetX = offsetY = 0.0f;
+        rootX = rootY = 0.0f;
+    }
+};
+
 struct HumanoidMipSprite {
     SpriteMipChain mips;
     SpriteSurfaceMap surface;
@@ -80,6 +109,12 @@ struct HumanoidMipSprite {
     float pivotX = 0.0f;
     float pivotY = 0.0f;
     float contentH = 0.0f;
+    HumanoidSubLayer backHairLayer;
+    HumanoidSubLayer tailLayer;
+    HumanoidSubLayer leftWingLayer;
+    HumanoidSubLayer rightWingLayer;
+    AppendageKind appendageKind = AppendageKind::None;
+    bool hasComponentLayers = false;
     bool valid() const { return mips.valid() && contentH > 1.0f; }
     void clear() {
         mips.levels.clear();
@@ -89,6 +124,12 @@ struct HumanoidMipSprite {
         colorTexId = 0;
         surfaceTexId = 0;
         pivotX = pivotY = contentH = 0.0f;
+        backHairLayer.clear();
+        tailLayer.clear();
+        leftWingLayer.clear();
+        rightWingLayer.clear();
+        appendageKind = AppendageKind::None;
+        hasComponentLayers = false;
     }
 };
 
@@ -116,6 +157,15 @@ struct HumanoidStylePack {
         isPixel = false;
     }
 };
+
+uint64_t allocHumanoidSpriteTexId();
+void populateHumanoidSubLayer(int w, int h, std::vector<uint8_t> pbgra,
+                              float rootX, float rootY, HumanoidSubLayer& out);
+
+// Expands sub-layer colors outward up to tuckPx pixels strictly underneath opaque body pixels,
+// preventing hairline seam cracks during swing/flap rotation without bloating silhouettes.
+void tuckSubLayerIntoBody(std::vector<uint8_t>& subPbgra, const std::vector<uint8_t>& bodyPbgra,
+                          int w, int h, int tuckPx = 3);
 
 bool loadHumanoidPngPack(const std::filesystem::path& styleDir, bool isPixel,
                          const PngDecodeFn& pngDecoder, HumanoidStylePack& outPack);

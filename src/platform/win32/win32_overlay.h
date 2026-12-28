@@ -20,8 +20,8 @@ public:
     bool setGpuMode(gpu::IGpuDevice* device, bool enable);
     bool isGpuActive() const { return gpuSurface_ != nullptr; }
 
-    void presentScene(const gpu::GpuFrameScene& scene, int screenX, int screenY, bool pixelsDirty = true);
-    void present(const Canvas2D& canvas, int screenX, int screenY, uint8_t globalAlpha, bool pixelsDirty = true);
+    bool presentScene(const gpu::GpuFrameScene& scene, int screenX, int screenY, bool pixelsDirty = true);
+    bool present(const Canvas2D& canvas, int screenX, int screenY, uint8_t globalAlpha, bool pixelsDirty = true);
     void hide();
     void ensureTopmost();
 

@@ -1,5 +1,6 @@
 #include "humanoid_theme.h"
 
+#include "humanoid_cosplay.h"
 #include "humanoid_props.h"
 #include "core/sdf_rig.h"
 #include "platform/platform.h"
@@ -15,6 +16,21 @@ namespace {
 constexpr float kPivotNormX = 0.50f;
 constexpr float kPivotNormY = 0.87f;
 
+struct BodyTypeParams {
+    float heightMul = 1.0f;
+    float widthPad = 1.0f;
+    float modeFloat = 0.0f;
+};
+
+BodyTypeParams bodyTypeParams(BodyType bt) {
+    switch (bt) {
+    case BodyType::Chibi:    return {0.96f, 1.18f, 1.0f};
+    case BodyType::Mini:     return {0.91f, 1.28f, 2.0f};
+    case BodyType::Standard:
+    default:                 return {1.00f, 1.00f, 0.0f};
+    }
+}
+
 int roundUp16(float v) {
     int n = static_cast<int>(std::ceil(v));
     return ((n + 15) / 16) * 16;
@@ -23,6 +39,57 @@ int roundUp16(float v) {
 void mixHash(uint64_t& h, uint64_t v) {
     h ^= v;
     h *= 1099511628211ULL;
+}
+
+float warpBodyVExact(float vIn, float bodyMode) {
+    constexpr float kSrcNeck = 0.54f;
+    constexpr float kSrcKnee = 0.81f;
+    const bool isMini = (bodyMode >= 1.5f);
+    const float dstNeck = isMini ? 0.69f : 0.63f;
+    const float dstKnee = isMini ? 0.89f : 0.86f;
+    const float sHead = vIn * (kSrcNeck / dstNeck);
+    const float sTorso = kSrcNeck + (vIn - dstNeck) * ((kSrcKnee - kSrcNeck) / (dstKnee - dstNeck));
+    const float sLeg = kSrcKnee + (vIn - dstKnee) * ((1.0f - kSrcKnee) / (1.0f - dstKnee));
+    const float b1 = smoothstep(dstNeck - 0.055f, dstNeck + 0.055f, vIn);
+    const float b2 = smoothstep(dstKnee - 0.045f, dstKnee + 0.045f, vIn);
+    return clampf(lerpf(lerpf(sHead, sTorso, b1), sLeg, b2), 0.0f, 0.9999f);
+}
+
+Vec2 bodyWarpedLocalAnchor(float rootX, float rootY, const HumanoidMipSprite& spr,
+                           float ds, const BodyTypeParams& bt) {
+    const float srcW = static_cast<float>(std::max(1, spr.mips.levels[0].width));
+    const float srcH = static_cast<float>(std::max(1, spr.mips.levels[0].height));
+    const float dstLeft = -spr.pivotX * ds * bt.widthPad;
+    const float dstTop = -spr.pivotY * ds;
+    const float dstW = srcW * ds * bt.widthPad;
+    const float dstH = srcH * ds;
+    if (bt.modeFloat <= 0.5f) {
+        return {(rootX - spr.pivotX) * ds, (rootY - spr.pivotY) * ds};
+    }
+
+    const float vSrc = clampf(rootY / srcH, 0.0f, 0.999f);
+    float lo = 0.0f, hi = 1.0f;
+    for (int i = 0; i < 10; ++i) {
+        const float mid = 0.5f * (lo + hi);
+        if (warpBodyVExact(mid, bt.modeFloat) < vSrc) lo = mid;
+        else hi = mid;
+    }
+    const float vDst = 0.5f * (lo + hi);
+    const bool isMini = (bt.modeFloat >= 1.5f);
+    const float dstNeck = isMini ? 0.69f : 0.63f;
+    const float dstKnee = isMini ? 0.89f : 0.86f;
+    const float headSx = isMini ? 1.26f : 1.16f;
+    const float torsoSx = isMini ? 0.95f : 1.00f;
+    const float legSx = isMini ? 0.92f : 0.96f;
+    const float cheekBoost = isMini ? 0.045f : 0.032f;
+    const float wNeck = smoothstep(dstNeck - 0.07f, dstNeck + 0.07f, vDst);
+    const float wKnee = smoothstep(dstKnee - 0.05f, dstKnee + 0.05f, vDst);
+    const float cheek = std::sin(clampf((vSrc - 0.34f) / 0.20f, 0.0f, 1.0f) * kPi) * cheekBoost;
+    const float rowBodySx = lerpf(lerpf(headSx + cheek, torsoSx, wNeck), legSx, wKnee);
+    const float uPivot = clampf(spr.pivotX / srcW, 0.25f, 0.75f);
+    const float uSrc = clampf(rootX / srcW, 0.0f, 1.0f);
+    const float uDst = uPivot + (uSrc - uPivot) * (rowBodySx / std::max(0.4f, bt.widthPad));
+    return {dstLeft + uDst * dstW, dstTop + vDst * dstH};
 }
 
 } // namespace
@@ -40,6 +107,7 @@ ThemeMetadata HumanoidTheme::metadata() const {
     }
     m.accentColor = spec_.accentColor;
     m.supportsCornerStripToggle = spec_.supportsCornerStripToggle;
+    m.supportsCosplay = true;
     return m;
 }
 
@@ -119,6 +187,13 @@ void HumanoidTheme::ensureVariantLoaded(int idx) const {
         std::filesystem::path styleDir = dir / pathFromUtf8(spec_.assetSubpath) / vd.styleSubdir;
         if (std::filesystem::is_directory(styleDir, ec)) {
             if (loadHumanoidPngPack(styleDir, vd.isPixel, pngDecoder_, stylePacks_[safeIdx])) {
+                if (!cosplayOutfit_.empty() || !cosplayHeadwear_.empty() || !cosplayAppendage_.empty()) {
+                    applyCosplayToStylePack(spec_.id, vd.styleSubdir, vd.isPixel,
+                                            CosplaySelection{cosplayOutfit_, cosplayHeadwear_, cosplayAppendage_},
+                                            pngDecoder_, stylePacks_[safeIdx]);
+                } else if (!vd.isPixel) {
+                    buildArticulatedLayersForStylePack(spec_.id, false, stylePacks_[safeIdx]);
+                }
                 break;
             }
         }
@@ -150,11 +225,17 @@ bool HumanoidTheme::initialize(const ThemeRuntimeOptions& opts) {
     pngDecoder_ = opts.pngDecoder;
     int maxVar = std::max(0, static_cast<int>(spec_.variants.size()) - 1);
     variantIndex_ = std::clamp(opts.variantIndex, 0, maxVar);
-    scale_ = clampf(opts.scale, 0.30f, 3.0f);
+    scale_ = clampf(opts.scale, 0.25f, 4.5f);
     chaseSpeed_ = clampf(opts.chaseSpeed, 0.40f, 2.50f);
     followMode_ = opts.followMode;
     offset_ = opts.offset;
     stripCornerBadge_ = opts.stripCornerBadge;
+    cosplayOutfit_ = normalizeCosplayId(spec_.id, opts.cosplayOutfit, false);
+    cosplayHeadwear_ = normalizeCosplayId(spec_.id, opts.cosplayHeadwear, true);
+    cosplayAppendage_ = normalizeAppendageId(spec_.id, opts.cosplayAppendage);
+    bodyType_ = opts.bodyType;
+    wheelFlip_.reset();
+    wheelTwirl_.reset();
     lastDustStepIdx_ = -1;
     lastDustTime_ = -10.0;
     stylePacks_.assign(spec_.variants.size(), HumanoidStylePack{});
@@ -177,7 +258,7 @@ void HumanoidTheme::setVariant(int index) {
 }
 
 void HumanoidTheme::setScale(float scale) {
-    scale_ = clampf(scale, 0.30f, 3.0f);
+    scale_ = clampf(scale, 0.25f, 4.5f);
     animator_.impulseSquash(2.0f);
     pixelsDirty_ = true;
 }
@@ -191,6 +272,36 @@ void HumanoidTheme::setStripCornerBadge(bool enabled) {
     if (stripCornerBadge_ == enabled) return;
     stripCornerBadge_ = enabled;
     if (hasAniSpec_ && aniLoaded_) loadAniClips();
+    pixelsDirty_ = true;
+}
+
+void HumanoidTheme::setCosplay(const std::string& outfitId, const std::string& headwearId,
+                               const std::string& appendageId) {
+    std::string nextOutfit = normalizeCosplayId(spec_.id, outfitId, false);
+    std::string nextHeadwear = normalizeCosplayId(spec_.id, headwearId, true);
+    std::string nextAppendage = normalizeAppendageId(spec_.id, appendageId);
+    if (nextOutfit == cosplayOutfit_ && nextHeadwear == cosplayHeadwear_ && nextAppendage == cosplayAppendage_) return;
+    cosplayOutfit_ = std::move(nextOutfit);
+    cosplayHeadwear_ = std::move(nextHeadwear);
+    cosplayAppendage_ = std::move(nextAppendage);
+    if (!spec_.variants.empty() && stylePacks_.size() == spec_.variants.size()) {
+        int safeIdx = std::clamp(variantIndex_, 0, static_cast<int>(spec_.variants.size()) - 1);
+        if (!spec_.variants[safeIdx].isAniVariant) {
+            stylePacks_[safeIdx].clear();
+            ensureVariantLoaded(safeIdx);
+        }
+    }
+    animator_.impulseSquash(-3.2f);
+    animator_.notifyPoseEvent();
+    particles_.burstSparkles({-20.0f * scale_, -76.0f * scale_}, 2, 42.0f * scale_, 5.8f * scale_, spec_.sparkleColor);
+    particles_.burstSparkles({20.0f * scale_, -76.0f * scale_}, 2, 42.0f * scale_, 5.8f * scale_, spec_.sparkleColor);
+    pixelsDirty_ = true;
+}
+
+void HumanoidTheme::setBodyType(BodyType bodyType) {
+    if (bodyType_ == bodyType) return;
+    bodyType_ = bodyType;
+    animator_.impulseSquash(-2.4f);
     pixelsDirty_ = true;
 }
 
@@ -243,8 +354,9 @@ const SpriteClip& HumanoidTheme::aniClipForExpr(HumanoidExpr expr, int variant) 
 }
 
 void HumanoidTheme::computeTightSize(int& outW, int& outH) const {
-    outW = std::clamp(roundUp16(160.0f * scale_), 112, 512);
-    outH = std::clamp(roundUp16(192.0f * scale_), 128, 576);
+    const float baseW = (bodyType_ != BodyType::Standard) ? 192.0f : 176.0f;
+    outW = std::clamp(roundUp16(baseW * scale_), 112, 896);
+    outH = std::clamp(roundUp16(196.0f * scale_), 128, 896);
 }
 
 uint64_t HumanoidTheme::computeRenderSignature(const HumanoidAnimOutput& ao, float airLift,
@@ -269,8 +381,19 @@ uint64_t HumanoidTheme::computeRenderSignature(const HumanoidAnimOutput& ao, flo
     mixHash(h, static_cast<uint64_t>(std::lround(ao.headPitchRad * 160.0f)));
     mixHash(h, static_cast<uint64_t>(std::lround(ao.bodyPitchRad * 160.0f)));
     mixHash(h, static_cast<uint64_t>(std::lround(ao.depthScale * 200.0f)));
+    mixHash(h, static_cast<uint64_t>(std::lround(ao.hairSwingRad * 180.0f)));
+    mixHash(h, static_cast<uint64_t>(std::lround(ao.hairTipWaveDip * 16.0f)));
+    mixHash(h, static_cast<uint64_t>(std::lround(ao.tailWagRad * 180.0f)));
+    mixHash(h, static_cast<uint64_t>(std::lround(ao.wingFlapRad * 180.0f)));
+    mixHash(h, static_cast<uint64_t>(std::lround(ao.hairBreezePhase * 12.0f)));
+    mixHash(h, static_cast<uint64_t>(std::hash<std::string>{}(cosplayAppendage_)));
     mixHash(h, static_cast<uint64_t>(std::lround((airLift + ao.breathOffset) * 16.0f)));
-    mixHash(h, static_cast<uint64_t>(std::lround(spinAngle_ * 200.0f)));
+    mixHash(h, static_cast<uint64_t>(static_cast<int>(bodyType_)));
+    mixHash(h, static_cast<uint64_t>(wheelFlip_.isActive() ? 1 : 0));
+    mixHash(h, static_cast<uint64_t>(std::lround(wheelFlip_.angle * 200.0f)));
+    mixHash(h, static_cast<uint64_t>(wheelTwirl_.isActive() ? 1 : 0));
+    mixHash(h, static_cast<uint64_t>(std::lround(wheelTwirl_.angle * 200.0f)));
+    mixHash(h, static_cast<uint64_t>(wheelTwirl_.dir >= 0.0f ? 1 : 0));
     mixHash(h, static_cast<uint64_t>(std::lround(shiverOffset_ * 16.0f)));
     mixHash(h, static_cast<uint64_t>(std::lround(ao.desaturate * 32.0f)));
     mixHash(h, static_cast<uint64_t>(std::lround(subX * 32.0f * dpiScale_)));
@@ -374,16 +497,32 @@ void HumanoidTheme::update(const InputSnapshot& input, double dtRaw) {
         animator_.impulseSquash(-4.5f);
         animator_.notifyPoseEvent();
     }
-    if (input.wheelDelta != 0) {
-        scrollSpinStart_ = animTime_;
+    const int wy = input.effectiveWheelY();
+    const int wx = input.effectiveWheelX();
+    if (wy != 0) {
+        wheelFlip_.trigger(wy, 0.56f);
         excitedUntil_ = std::max(excitedUntil_, animTime_ + 0.72);
-        animator_.impulseSquash(4.2f);
+        animator_.impulseSquash(4.0f);
         animator_.notifyPoseEvent();
         if (spec_.hasAnyaFx) {
             particles_.spawnMiniPeanut({-22.0f * scale_, -56.0f * scale_}, {-44.0f * scale_, -98.0f * scale_}, 7.2f * scale_);
             particles_.spawnMiniPeanut({22.0f * scale_, -56.0f * scale_}, {46.0f * scale_, -90.0f * scale_}, 6.6f * scale_);
         }
     }
+    if (wx != 0) {
+        wheelTwirl_.trigger(wx, 0.50f);
+        excitedUntil_ = std::max(excitedUntil_, animTime_ + 0.68);
+        animator_.impulseSquash(2.8f);
+        animator_.notifyPoseEvent();
+        particles_.burstSparkles({-20.0f * scale_, -76.0f * scale_}, 1, 40.0f * scale_, 5.8f * scale_, spec_.sparkleColor);
+        particles_.burstSparkles({20.0f * scale_, -76.0f * scale_}, 1, 40.0f * scale_, 5.8f * scale_, spec_.sparkleColor);
+    }
+    if (wheelFlip_.step(dt)) {
+        animator_.impulseSquash(-4.5f);
+        particles_.spawnSmokePuff({-10.0f * scale_, -1.5f * scale_}, {-34.0f * scale_, -12.0f * scale_}, 5.0f * scale_, dustCol);
+        particles_.spawnSmokePuff({10.0f * scale_, -1.5f * scale_}, {34.0f * scale_, -12.0f * scale_}, 5.0f * scale_, dustCol);
+    }
+    wheelTwirl_.step(dt);
     if (input.leftClicked) {
         excitedUntil_ = animTime_ + 1.05;
         animator_.impulseSquash(-4.2f);
@@ -405,13 +544,6 @@ void HumanoidTheme::update(const InputSnapshot& input, double dtRaw) {
         animTime_ >= smugUntil_ && animTime_ >= shockUntil_ && !input.dragging) {
         smugUntil_ = animTime_ + 1.15;
         nextIdleMicroAct_ = animTime_ + 6.5;
-    }
-
-    if (animTime_ - scrollSpinStart_ < 0.56) {
-        float u = static_cast<float>((animTime_ - scrollSpinStart_) / 0.56);
-        spinAngle_ = smoothstep(0.0f, 1.0f, u) * kTau;
-    } else {
-        spinAngle_ = 0.0f;
     }
 
     HumanoidExpr prevExpr = expr_;
@@ -502,7 +634,7 @@ void HumanoidTheme::update(const InputSnapshot& input, double dtRaw) {
 }
 
 double HumanoidTheme::recommendedHz(int maxFps) const {
-    if (propActive_ || particles_.hasAlive() || spinAngle_ > 0.001f || !animator_.isSettled()) {
+    if (propActive_ || particles_.hasAlive() || wheelFlip_.isActive() || wheelTwirl_.isActive() || !animator_.isSettled()) {
         return static_cast<double>(maxFps);
     }
     if (expr_ == HumanoidExpr::Sleep) {
@@ -552,11 +684,273 @@ const HumanoidMipSprite* HumanoidTheme::samplePoseSprite(const HumanoidStylePack
     return nullptr;
 }
 
+HumanoidTheme::WheelRenderState HumanoidTheme::computeWheelRenderState(const HumanoidAnimOutput& ao, float targetH) const {
+    WheelRenderState ws{};
+    ws.anyActive = wheelFlip_.isActive() || wheelTwirl_.isActive();
+    ws.comY = -targetH * 0.48f;
+    if (wheelFlip_.isActive()) {
+        const float theta = wheelFlip_.angle;
+        ws.extraAirLift = std::max(ws.extraAirLift, 26.0f * scale_ * wheelFlip_.hopArc());
+        if (ao.useSideView) {
+            const float sSign = (ao.sideSign >= 0.0f) ? 1.0f : -1.0f;
+            ws.rollRad = theta * sSign;
+        } else {
+            const float cT = std::cos(theta);
+            const float sT = std::sin(theta);
+            const float pitchScaleY = ((cT >= 0.0f) ? 1.0f : -1.0f) * (0.22f + 0.78f * std::abs(cT));
+            const float depthMul = 1.0f + 0.15f * sT;
+            const float tuckW = 1.0f + 0.10f * (1.0f - std::abs(cT));
+            ws.scaleX = depthMul * tuckW;
+            ws.scaleY = depthMul * pitchScaleY;
+            ws.rollRad = 0.22f * sT;
+            ws.usePitchOverride = true;
+            ws.overrideHeadPitch = clampf(-0.45f * sT, -0.45f, 0.45f);
+            ws.overrideBodyPitch = ws.overrideHeadPitch;
+            ws.trapezoidTaper = 0.26f * sT;
+        }
+    }
+    if (wheelTwirl_.isActive()) {
+        const float phi = angleWrap(wheelTwirl_.angle);
+        ws.extraAirLift = std::max(ws.extraAirLift, 10.0f * scale_ * wheelTwirl_.hopArc());
+        ws.twirlActive = true;
+        ws.twirlPhi = phi;
+        ws.twirlDir = wheelTwirl_.dir;
+        ws.rollRad += wheelTwirl_.dir * 0.12f * std::sin(wheelTwirl_.angle);
+        ws.extraSkewX += -wheelTwirl_.dir * 0.08f * wheelTwirl_.hopArc();
+        ws.swirlAmp = std::sin(wheelTwirl_.angle) * 4.0f * scale_;
+    }
+    return ws;
+}
+
+HumanoidTheme::PoseDrawPlan HumanoidTheme::resolvePoseDrawPlan(
+    const HumanoidStylePack& pack, const HumanoidVariantDef& vd,
+    const HumanoidAnimOutput& ao, const WheelRenderState& ws,
+    const HumanoidMipSprite* sprA, float targetH, bool requireGpuIds) const {
+    const BodyTypeParams bt = bodyTypeParams(bodyType_);
+    auto poseHeight = [&](HumanoidPose p) -> float {
+        float hh = vd.baseHeightDip * bt.heightMul;
+        if (p == HumanoidPose::Sleep) hh *= 0.88f;
+        return hh * scale_;
+    };
+    auto usable = [&](const HumanoidMipSprite* sp) -> bool {
+        return sp && (!requireGpuIds || (sp->colorTexId != 0 && sp->surfaceTexId != 0));
+    };
+
+    PoseDrawPlan plan{};
+    plan.spr = sprA;
+    plan.drawH = targetH;
+    plan.headYawRad = ao.headYawRad;
+    plan.bodyYawRad = ao.bodyYawRad;
+    plan.headPitchRad = ws.usePitchOverride ? ws.overrideHeadPitch : ao.headPitchRad;
+    plan.bodyPitchRad = ws.usePitchOverride ? ws.overrideBodyPitch : ao.bodyPitchRad;
+
+    if (ws.twirlActive) {
+        const float absPhi = std::abs(ws.twirlPhi);
+        const bool hasSide = pack.poses[static_cast<size_t>(HumanoidPose::Run)].valid() ||
+                             pack.poses[static_cast<size_t>(HumanoidPose::Pounce)].valid();
+        if (absPhi <= 0.58f) {
+            HumanoidPose fAct = HumanoidPose::Idle;
+            const HumanoidMipSprite* sprF = samplePoseSprite(pack, HumanoidPose::Idle, 0, fAct);
+            if (usable(sprF)) {
+                plan.spr = sprF;
+                plan.drawH = poseHeight(fAct);
+            }
+            plan.flipSignX = 1.0f;
+            plan.headYawRad = clampf(ws.twirlPhi * 1.25f, -0.75f, 0.75f);
+            plan.bodyYawRad = clampf(ws.twirlPhi * 0.90f, -0.58f, 0.58f);
+            plan.localSx = std::max(0.86f, std::cos(ws.twirlPhi * 0.65f));
+            return plan;
+        }
+        if (hasSide) {
+            HumanoidPose sAct = HumanoidPose::Run;
+            const HumanoidMipSprite* sprS = samplePoseSprite(pack, HumanoidPose::Run, ao.runFrameA, sAct);
+            if (!sprS) sprS = samplePoseSprite(pack, HumanoidPose::Pounce, 0, sAct);
+            if (usable(sprS)) {
+                plan.spr = sprS;
+                plan.drawH = poseHeight(sAct);
+            }
+            plan.flipSignX = (ws.twirlPhi >= 0.0f) ? 1.0f : -1.0f;
+            plan.localSx = plan.flipSignX * (0.28f + 0.72f * std::abs(std::sin(ws.twirlPhi)));
+            plan.headYawRad = clampf((ws.twirlPhi - plan.flipSignX * 1.57f) * 0.50f, -0.75f, 0.75f);
+            plan.bodyYawRad = plan.headYawRad * 0.72f;
+            return plan;
+        }
+        const float cp = std::cos(ws.twirlPhi);
+        plan.flipSignX = (cp >= 0.0f) ? 1.0f : -1.0f;
+        plan.localSx = plan.flipSignX * (0.24f + 0.76f * std::abs(cp));
+        plan.headYawRad = clampf(0.75f * std::sin(ws.twirlPhi), -0.75f, 0.75f);
+        plan.bodyYawRad = plan.headYawRad * 0.72f;
+        return plan;
+    }
+
+    const bool isDirPose = (ao.curPose == HumanoidPose::Run || ao.curPose == HumanoidPose::Pounce);
+    if (!isDirPose) {
+        plan.localSx = std::max(0.90f, std::cos(ao.bodyYawRad * 0.35f));
+        return plan;
+    }
+    if (!ao.useSideView) {
+        HumanoidPose frontAct = HumanoidPose::Idle;
+        const HumanoidMipSprite* sprFront = samplePoseSprite(pack, HumanoidPose::Idle, 0, frontAct);
+        if (!sprFront) sprFront = samplePoseSprite(pack, HumanoidPose::Action, 0, frontAct);
+        if (usable(sprFront)) {
+            plan.spr = sprFront;
+            plan.drawH = poseHeight(frontAct);
+        }
+        plan.flipSignX = 1.0f;
+        plan.headYawRad = clampf(ao.turnYawRad * 1.25f, -0.72f, 0.72f);
+        plan.bodyYawRad = clampf(ao.turnYawRad * 0.85f, -0.58f, 0.58f);
+        plan.localSx = std::max(0.90f, std::cos(ao.turnYawRad * 0.45f));
+        plan.extraRotateRad = ao.turnYawRad * 0.07f;
+        return plan;
+    }
+    plan.flipSignX = (ao.sideSign >= 0.0f) ? 1.0f : -1.0f;
+    plan.localSx = (0.88f + 0.12f * smoothstep(0.46f, 1.35f, std::abs(ao.turnYawRad))) * plan.flipSignX;
+    const float resYaw = clampf((ao.turnYawRad - plan.flipSignX * 1.08f) * 0.65f, -0.55f, 0.55f);
+    plan.headYawRad = resYaw;
+    plan.bodyYawRad = resYaw * 0.72f;
+    return plan;
+}
+
+size_t HumanoidTheme::collectLayeredDraws(const HumanoidMipSprite& spr, float targetH, bool isPixel,
+                                          const HumanoidAnimOutput& ao, const WheelRenderState& ws,
+                                          std::array<LayeredSpriteDraw, 5>& outDraws) const {
+    size_t drawCount = 0;
+    const BodyTypeParams bt = bodyTypeParams(bodyType_);
+    const float ds = targetH / std::max(1.0f, spr.contentH);
+    const float srcH = static_cast<float>(std::max(1, spr.mips.levels[0].height));
+
+    auto makeMainWarps = [&](LayeredSpriteDraw& d) {
+        const bool needWheelWarp = (!isPixel && (std::abs(ws.trapezoidTaper) > 1e-4f || std::abs(ws.swirlAmp) > 1e-4f));
+        if (!isPixel && (ao.useRowWarp || needWheelWarp)) {
+            d.useRowWarp = true;
+            for (int i = 0; i < 32; ++i) {
+                const float v = (static_cast<float>(i) + 0.5f) / 32.0f;
+                const float baseDx = ao.useRowWarp ? ao.rowWarps[i].dxLocal : 0.0f;
+                const float baseSx = ao.useRowWarp ? ao.rowWarps[i].scaleX : 1.0f;
+                d.rowWarps[i].dxLocal = needWheelWarp ? (baseDx + ws.swirlAmp * (1.0f - v)) : baseDx;
+                d.rowWarps[i].scaleX = needWheelWarp
+                    ? clampf(baseSx * (1.0f + ws.trapezoidTaper * (0.50f - v)), 0.72f, 1.32f)
+                    : baseSx;
+            }
+        }
+    };
+
+    auto pushSub = [&](const HumanoidSubLayer& sub, float rot, float sx, float sy,
+                       float parallaxMul, bool tailFlex, bool hairWave) {
+        if (!sub.valid()) return;
+        LayeredSpriteDraw d{};
+        d.mips = &sub.mips;
+        d.surface = &sub.surface;
+        d.colorTexId = sub.colorTexId;
+        d.surfaceTexId = sub.surfaceTexId;
+        d.pivotX = spr.pivotX;
+        d.pivotY = spr.pivotY;
+        d.offsetX = sub.offsetX;
+        d.offsetY = sub.offsetY;
+        d.contentH = spr.contentH;
+        const Vec2 anc = bodyWarpedLocalAnchor(sub.rootX, sub.rootY, spr, ds, bt);
+        d.localAnchorX = anc.x;
+        d.localAnchorY = anc.y;
+        d.rotateRad = rot;
+        d.scaleX = sx;
+        d.scaleY = sy;
+        d.parallaxMul = parallaxMul;
+
+        if (!isPixel && (tailFlex || hairWave)) {
+            d.useRowWarp = true;
+            const float rootV = clampf(sub.rootY / srcH, 0.1f, 0.9f);
+            const float subH = static_cast<float>(std::max(1, sub.mips.levels[0].height));
+            for (int i = 0; i < 32; ++i) {
+                const float subV = (static_cast<float>(i) + 0.5f) / 32.0f;
+                const float v = clampf((sub.offsetY + subV * subH) / srcH, 0.0f, 1.0f);
+                float dx = 0.0f;
+                if (tailFlex) {
+                    const float dist = clampf(std::abs(v - rootV) / 0.35f, 0.0f, 1.0f);
+                    dx += ao.tailTipFlexDip * dist * dist;
+                }
+                if (hairWave && v > 0.34f) {
+                    const float hv = clampf((v - 0.34f) / 0.66f, 0.0f, 1.0f);
+                    const float ripple = std::sin(ao.hairBreezePhase - hv * 2.8f) * 1.15f * scale_;
+                    dx += (ao.hairTipWaveDip + ripple) * hv * hv;
+                }
+                d.rowWarps[i] = SpriteRowWarp{dx, 1.0f};
+            }
+        }
+        if (drawCount < outDraws.size()) outDraws[drawCount++] = d;
+    };
+
+    if (spr.hasComponentLayers && !isPixel) {
+        pushSub(spr.tailLayer, ao.tailWagRad, ao.tailScaleMul, ao.tailScaleMul, 0.0f, true, false);
+        pushSub(spr.leftWingLayer, ao.wingFlapRad, ao.wingScaleX, 1.0f, 0.0f, false, false);
+        pushSub(spr.rightWingLayer, -ao.wingFlapRad, ao.wingScaleX, 1.0f, 0.0f, false, false);
+        pushSub(spr.backHairLayer, ao.hairSwingRad, 1.0f, ao.hairLoftScaleY, 0.25f, false, true);
+    }
+
+    LayeredSpriteDraw mainDraw{};
+    mainDraw.mips = &spr.mips;
+    mainDraw.surface = &spr.surface;
+    mainDraw.colorTexId = spr.colorTexId;
+    mainDraw.surfaceTexId = spr.surfaceTexId;
+    mainDraw.pivotX = spr.pivotX;
+    mainDraw.pivotY = spr.pivotY;
+    mainDraw.contentH = spr.contentH;
+    makeMainWarps(mainDraw);
+    if (drawCount < outDraws.size()) outDraws[drawCount++] = mainDraw;
+    return drawCount;
+}
+
+void HumanoidTheme::drawSpriteLayerAt(Canvas2D& canvas, const LayeredSpriteDraw& layer, float targetH,
+                                      bool isPixel, float alpha, float desat,
+                                      const SpriteVolumetricParams& vol, float dpiScale) const {
+    if (alpha <= 0.002f || !layer.mips || !layer.mips->valid() || !layer.surface) return;
+    const BodyTypeParams bt = bodyTypeParams(bodyType_);
+    const float ds = targetH / std::max(1.0f, layer.contentH);
+    const float dstOverSrc = ds * dpiScale;
+    const auto& lvl = layer.mips->selectForScale(dstOverSrc);
+
+    const bool hasPivotXf = (std::abs(layer.rotateRad) > 1e-5f ||
+                             std::abs(layer.scaleX - 1.0f) > 1e-4f ||
+                             std::abs(layer.scaleY - 1.0f) > 1e-4f);
+    if (hasPivotXf) {
+        canvas.pushTransform();
+        canvas.concatTransform(Mat2D::translate(layer.localAnchorX, layer.localAnchorY));
+        if (std::abs(layer.rotateRad) > 1e-5f) canvas.concatTransform(Mat2D::rotate(layer.rotateRad));
+        if (std::abs(layer.scaleX - 1.0f) > 1e-4f || std::abs(layer.scaleY - 1.0f) > 1e-4f) {
+            canvas.concatTransform(Mat2D::scale(layer.scaleX, layer.scaleY));
+        }
+        canvas.concatTransform(Mat2D::translate(-layer.localAnchorX, -layer.localAnchorY));
+    }
+
+    SpriteBlitOptions opts{};
+    opts.alpha = alpha;
+    opts.filter = isPixel ? SpriteFilterMode::SharpBilinear : SpriteFilterMode::Bilinear;
+    opts.desaturate = desat;
+    opts.rowWarps = (!isPixel && layer.useRowWarp) ? layer.rowWarps.data() : nullptr;
+    opts.rowWarpCount = (!isPixel && layer.useRowWarp) ? static_cast<int>(layer.rowWarps.size()) : 0;
+    opts.volumetric = vol;
+    opts.volumetric.surface = layer.surface;
+    opts.volumetric.parallaxStrength = (isPixel ? 0.38f : 1.0f) * layer.parallaxMul;
+    opts.volumetric.shadeStrength = isPixel ? 0.22f : 1.0f;
+    opts.volumetric.rimStrength = isPixel ? 0.28f : 1.0f;
+    opts.volumetric.bodyMode = bt.modeFloat;
+    opts.volumetric.bodyWidthPad = bt.widthPad;
+
+    RectF dst{(layer.offsetX - layer.pivotX) * ds * bt.widthPad,
+              (layer.offsetY - layer.pivotY) * ds,
+              (layer.offsetX + layer.mips->levels[0].width - layer.pivotX) * ds * bt.widthPad,
+              (layer.offsetY + layer.mips->levels[0].height - layer.pivotY) * ds};
+    canvas.drawPbgraBlit(lvl.pbgra.data(), lvl.width, lvl.height, dst, opts);
+    if (hasPivotXf) {
+        canvas.popTransform();
+    }
+}
+
 void HumanoidTheme::drawSpriteAt(Canvas2D& canvas, const HumanoidMipSprite& spr, float targetH,
                                  bool isPixel, float alpha, float desat,
                                  const SpriteRowWarp* rowWarps, int warpCount,
                                  const SpriteVolumetricParams& vol, float dpiScale) const {
     if (alpha <= 0.002f) return;
+    const BodyTypeParams bt = bodyTypeParams(bodyType_);
     const float ds = targetH / spr.contentH;
     const float dstOverSrc = ds * dpiScale;
     const auto& lvl = spr.mips.selectForScale(dstOverSrc);
@@ -572,9 +966,11 @@ void HumanoidTheme::drawSpriteAt(Canvas2D& canvas, const HumanoidMipSprite& spr,
     opts.volumetric.parallaxStrength = isPixel ? 0.38f : 1.0f;
     opts.volumetric.shadeStrength = isPixel ? 0.22f : 1.0f;
     opts.volumetric.rimStrength = isPixel ? 0.28f : 1.0f;
+    opts.volumetric.bodyMode = bt.modeFloat;
+    opts.volumetric.bodyWidthPad = bt.widthPad;
 
-    RectF dst{-spr.pivotX * ds, -spr.pivotY * ds,
-              (spr.mips.levels[0].width - spr.pivotX) * ds,
+    RectF dst{-spr.pivotX * ds * bt.widthPad, -spr.pivotY * ds,
+              (spr.mips.levels[0].width - spr.pivotX) * ds * bt.widthPad,
               (spr.mips.levels[0].height - spr.pivotY) * ds};
     canvas.drawPbgraBlit(lvl.pbgra.data(), lvl.width, lvl.height, dst, opts);
 }
@@ -604,11 +1000,22 @@ void HumanoidTheme::renderAniVariant(Canvas2D& canvas, Vec2 pivot, int variant, 
     float ds = targetH / static_cast<float>(std::max(1, frame->height));
     float dw = frame->width * ds;
     float airLift = (chaseOut_.state == ChaseState::PounceAir) ? chaseOut_.airHeight : ao.hopLift;
+    const WheelRenderState ws = computeWheelRenderState(ao, targetH);
+    const float totalLift = std::max(airLift, ws.extraAirLift);
 
     canvas.pushTransform();
-    canvas.concatTransform(Mat2D::translate(pivot.x + shiverOffset_, pivot.y - airLift + ao.breathOffset));
-    canvas.concatTransform(Mat2D::rotate(ao.tiltRad + spinAngle_));
-    canvas.concatTransform(Mat2D::scale(ao.scaleX * ao.flipScaleX, ao.scaleY));
+    canvas.concatTransform(Mat2D::translate(pivot.x + shiverOffset_, pivot.y - totalLift + ao.breathOffset));
+    canvas.concatTransform(Mat2D::rotate(ao.tiltRad));
+    float twirlSx = 1.0f;
+    if (ws.twirlActive) {
+        const float cp = std::cos(ws.twirlPhi);
+        twirlSx = ((cp >= 0.0f) ? 1.0f : -1.0f) * (0.24f + 0.76f * std::abs(cp));
+    }
+    canvas.concatTransform(Mat2D::translate(0.0f, ws.comY));
+    canvas.concatTransform(Mat2D::rotate(ws.rollRad));
+    canvas.concatTransform(Mat2D::scale(ws.scaleX, ws.scaleY));
+    canvas.concatTransform(Mat2D::translate(0.0f, -ws.comY));
+    canvas.concatTransform(Mat2D::scale(ao.scaleX * ao.flipScaleX * twirlSx, ao.scaleY));
     SpriteBlitOptions opts{};
     opts.alpha = 1.0f;
     opts.filter = SpriteFilterMode::SharpBilinear;
@@ -630,19 +1037,8 @@ void HumanoidTheme::renderHumanoid(Canvas2D& canvas, Vec2 pivot, HumanoidExpr ex
     }
 
     const float s = scale_;
+    const BodyTypeParams bt = bodyTypeParams(bodyType_);
     canvas.setTransform(Mat2D::scale(dpiScale, dpiScale));
-
-    // 2-layer light-offset volumetric ground shadow (penumbra + tight shoe-contact umbra).
-    const float groundAo = clampf(1.0f - airLift / std::max(1.0f, 18.0f * s), 0.0f, 1.0f);
-    const float umbraFade = clampf(1.0f - airLift / std::max(1.0f, 22.0f * s), 0.0f, 1.0f);
-    canvas.fillSoftShadowEllipse({pivot.x + 2.2f * s + airLift * 0.24f, pivot.y + 1.6f * s},
-                                 26.0f * s * shScale * (1.0f + 0.08f * std::abs(ao.skewX * 3.0f)),
-                                 6.0f * s * shScale,
-                                 ColorF{0.12f, 0.12f, 0.20f, 0.18f * shAlpha});
-    canvas.fillSoftShadowEllipse({pivot.x + 0.8f * s, pivot.y + 1.2f * s},
-                                 14.5f * s * shScale,
-                                 3.2f * s * shScale,
-                                 ColorF{0.10f, 0.10f, 0.18f, 0.20f * shAlpha * umbraFade});
 
     // Pick style pack (fallback across packs if a style directory is missing).
     const HumanoidStylePack* pack = &stylePacks_[safeVar];
@@ -665,84 +1061,67 @@ void HumanoidTheme::renderHumanoid(Canvas2D& canvas, Vec2 pivot, HumanoidExpr ex
     }
 
     auto poseHeight = [&](HumanoidPose p) -> float {
-        float h = vd.baseHeightDip;
+        float h = vd.baseHeightDip * bt.heightMul;
         if (p == HumanoidPose::Sleep) h *= 0.88f;
         return h * s;
     };
     const float targetH = poseHeight(actualCur);
+    const WheelRenderState ws = computeWheelRenderState(ao, targetH);
+    const float totalLift = std::max(airLift, ws.extraAirLift);
+    const float flipLiftNorm = clampf(ws.extraAirLift / std::max(1.0f, 26.0f * s), 0.0f, 1.0f);
+    const float effShScale = shScale * (1.0f - 0.30f * flipLiftNorm);
+    const float effShAlpha = shAlpha * (1.0f - 0.38f * flipLiftNorm);
 
-    // Base foot-pivot-anchored transform: feet stay grounded on the contact shadow!
+    // 2-layer light-offset volumetric ground shadow (penumbra + tight shoe-contact umbra).
+    const float groundAo = clampf(1.0f - totalLift / std::max(1.0f, 18.0f * s), 0.0f, 1.0f);
+    const float umbraFade = clampf(1.0f - totalLift / std::max(1.0f, 22.0f * s), 0.0f, 1.0f);
+    canvas.fillSoftShadowEllipse({pivot.x + 2.2f * s + totalLift * 0.24f, pivot.y + 1.6f * s},
+                                 26.0f * s * effShScale * (1.0f + 0.08f * std::abs((ao.skewX + ws.extraSkewX) * 3.0f)),
+                                 6.0f * s * effShScale,
+                                 ColorF{0.12f, 0.12f, 0.20f, 0.18f * effShAlpha});
+    canvas.fillSoftShadowEllipse({pivot.x + 0.8f * s, pivot.y + 1.2f * s},
+                                 14.5f * s * effShScale,
+                                 3.2f * s * effShScale,
+                                 ColorF{0.10f, 0.10f, 0.18f, 0.20f * effShAlpha * umbraFade});
+
+    // Base foot-pivot-anchored transform with body-center wheel somersault/spin!
     canvas.pushTransform();
-    canvas.concatTransform(Mat2D::translate(pivot.x + shiverOffset_, pivot.y - airLift - ao.flipHopDip + ao.breathOffset));
-    canvas.concatTransform(Mat2D::rotate(ao.tiltRad + spinAngle_));
-    canvas.concatTransform(Mat2D::skewX(ao.skewX));
+    canvas.concatTransform(Mat2D::translate(pivot.x + shiverOffset_, pivot.y - totalLift - ao.flipHopDip + ao.breathOffset));
+    canvas.concatTransform(Mat2D::rotate(ao.tiltRad));
+    canvas.concatTransform(Mat2D::skewX(ao.skewX + ws.extraSkewX));
+    if (ws.anyActive) {
+        canvas.concatTransform(Mat2D::translate(0.0f, ws.comY));
+        canvas.concatTransform(Mat2D::rotate(ws.rollRad));
+        canvas.concatTransform(Mat2D::scale(ws.scaleX, ws.scaleY));
+        canvas.concatTransform(Mat2D::translate(0.0f, -ws.comY));
+    }
 
-    const SpriteRowWarp* warps = ao.useRowWarp ? ao.rowWarps.data() : nullptr;
-    const int warpCount = ao.useRowWarp ? static_cast<int>(ao.rowWarps.size()) : 0;
-
-    SpriteVolumetricParams baseVol{};
-    baseVol.neckV = 0.54f;
-    baseVol.groundAo = groundAo;
-    baseVol.rimColor = ColorF{
+    SpriteVolumetricParams vol{};
+    vol.neckV = 0.54f;
+    vol.groundAo = groundAo;
+    vol.rimColor = ColorF{
         lerpf(1.0f, spec_.accentColor.r, 0.25f),
         lerpf(1.0f, spec_.accentColor.g, 0.25f),
         lerpf(1.0f, spec_.accentColor.b, 0.25f),
         1.0f
     };
 
-    auto drawLayered = [&](const HumanoidMipSprite& spr, float hDip, float alpha, float localSx,
-                           const SpriteVolumetricParams& vol) {
-        if (alpha <= 0.002f) return;
-        canvas.pushTransform();
-        canvas.concatTransform(Mat2D::scale(ao.scaleX * ao.depthScale * localSx, ao.scaleY * ao.depthScale));
-        drawSpriteAt(canvas, spr, hDip, isPixel, alpha, ao.desaturate, warps, warpCount, vol, dpiScale);
-        canvas.popTransform();
-    };
-
-    auto isDirPose = [](HumanoidPose p) {
-        return p == HumanoidPose::Run || p == HumanoidPose::Pounce;
-    };
-
-    // Single-pass 100% opaque volumetric rendering (zero mid-turn double-ghosting or alpha washout!).
-    if (isDirPose(ao.curPose)) {
-        if (!ao.useSideView) {
-            HumanoidPose frontActual = HumanoidPose::Idle;
-            const HumanoidMipSprite* sprFront = samplePoseSprite(*pack, HumanoidPose::Idle, 0, frontActual);
-            if (!sprFront) sprFront = samplePoseSprite(*pack, HumanoidPose::Action, 0, frontActual);
-            if (sprFront) {
-                SpriteVolumetricParams fVol = baseVol;
-                fVol.flipSignX = 1.0f;
-                fVol.headYawRad = clampf(ao.turnYawRad * 1.25f, -0.72f, 0.72f);
-                fVol.bodyYawRad = clampf(ao.turnYawRad * 0.85f, -0.58f, 0.58f);
-                fVol.headPitchRad = ao.headPitchRad;
-                fVol.bodyPitchRad = ao.bodyPitchRad;
-                float frontSx = std::max(0.90f, std::cos(ao.turnYawRad * 0.45f));
-                canvas.pushTransform();
-                canvas.concatTransform(Mat2D::rotate(ao.turnYawRad * 0.07f));
-                drawLayered(*sprFront, poseHeight(frontActual), 1.0f, frontSx, fVol);
-                canvas.popTransform();
-            }
-        } else {
-            float sideSign = (ao.sideSign >= 0.0f) ? 1.0f : -1.0f;
-            float sideSx = (0.88f + 0.12f * smoothstep(0.46f, 1.35f, std::abs(ao.turnYawRad))) * sideSign;
-            float resYaw = clampf((ao.turnYawRad - sideSign * 1.08f) * 0.65f, -0.55f, 0.55f);
-            SpriteVolumetricParams sVol = baseVol;
-            sVol.flipSignX = sideSign;
-            sVol.headYawRad = resYaw;
-            sVol.bodyYawRad = resYaw * 0.72f;
-            sVol.headPitchRad = ao.headPitchRad;
-            sVol.bodyPitchRad = ao.bodyPitchRad;
-            drawLayered(*sprA, targetH, 1.0f, sideSx, sVol);
+    const PoseDrawPlan plan = resolvePoseDrawPlan(*pack, vd, ao, ws, sprA, targetH, false);
+    if (plan.spr) {
+        vol.flipSignX = plan.flipSignX;
+        vol.headYawRad = plan.headYawRad;
+        vol.bodyYawRad = plan.bodyYawRad;
+        vol.headPitchRad = plan.headPitchRad;
+        vol.bodyPitchRad = plan.bodyPitchRad;
+        if (std::abs(plan.extraRotateRad) > 1e-6f) {
+            canvas.concatTransform(Mat2D::rotate(plan.extraRotateRad));
         }
-    } else {
-        SpriteVolumetricParams fVol = baseVol;
-        fVol.flipSignX = 1.0f;
-        fVol.headYawRad = ao.headYawRad;
-        fVol.bodyYawRad = ao.bodyYawRad;
-        fVol.headPitchRad = ao.headPitchRad;
-        fVol.bodyPitchRad = ao.bodyPitchRad;
-        float frontSx = std::max(0.90f, std::cos(ao.bodyYawRad * 0.35f));
-        drawLayered(*sprA, targetH, 1.0f, frontSx, fVol);
+        canvas.concatTransform(Mat2D::scale(ao.scaleX * ao.depthScale * plan.localSx, ao.scaleY * ao.depthScale));
+        std::array<LayeredSpriteDraw, 5> draws{};
+        const size_t drawCount = collectLayeredDraws(*plan.spr, plan.drawH, isPixel, ao, ws, draws);
+        for (size_t di = 0; di < drawCount; ++di) {
+            drawSpriteLayerAt(canvas, draws[di], plan.drawH, isPixel, 1.0f, ao.desaturate, vol, dpiScale);
+        }
     }
 
     canvas.popTransform();
@@ -799,7 +1178,18 @@ bool HumanoidTheme::buildGpuScene(gpu::GpuFrameScene& outScene, float dpiScale) 
     }
 
     ensureVariantLoaded(safeVar);
-    const HumanoidStylePack& pack = stylePacks_[safeVar];
+    const HumanoidStylePack* packPtr = &stylePacks_[safeVar];
+    bool isPixel = vd.isPixel;
+    if (!packPtr->poses[static_cast<size_t>(HumanoidPose::Idle)].valid()) {
+        for (size_t i = 0; i < stylePacks_.size(); ++i) {
+            if (stylePacks_[i].poses[static_cast<size_t>(HumanoidPose::Idle)].valid()) {
+                packPtr = &stylePacks_[i];
+                isPixel = spec_.variants[i].isPixel;
+                break;
+            }
+        }
+    }
+    const HumanoidStylePack& pack = *packPtr;
     const auto& ao = animator_.lastOutput();
     HumanoidPose actualCur = HumanoidPose::Idle;
     const HumanoidMipSprite* sprA = samplePoseSprite(pack, ao.curPose, ao.runFrameA, actualCur);
@@ -814,11 +1204,18 @@ bool HumanoidTheme::buildGpuScene(gpu::GpuFrameScene& outScene, float dpiScale) 
     Vec2 pivot{w * kPivotNormX + subX, h * kPivotNormY + subY};
 
     const float s = scale_;
+    const BodyTypeParams bt = bodyTypeParams(bodyType_);
     const float airLift = (chaseOut_.state == ChaseState::PounceAir) ? chaseOut_.airHeight : ao.hopLift;
     const float shScale = chaseOut_.shadowScale;
     const float shAlpha = chaseOut_.shadowAlpha;
-    const float groundAo = clampf(1.0f - airLift / std::max(1.0f, 18.0f * s), 0.0f, 1.0f);
-    const float umbraFade = clampf(1.0f - airLift / std::max(1.0f, 22.0f * s), 0.0f, 1.0f);
+    const float targetH = vd.baseHeightDip * bt.heightMul * ((actualCur == HumanoidPose::Sleep) ? 0.88f : 1.0f) * s;
+    const WheelRenderState ws = computeWheelRenderState(ao, targetH);
+    const float totalLift = std::max(airLift, ws.extraAirLift);
+    const float flipLiftNorm = clampf(ws.extraAirLift / std::max(1.0f, 26.0f * s), 0.0f, 1.0f);
+    const float effShScale = shScale * (1.0f - 0.30f * flipLiftNorm);
+    const float effShAlpha = shAlpha * (1.0f - 0.38f * flipLiftNorm);
+    const float groundAo = clampf(1.0f - totalLift / std::max(1.0f, 18.0f * s), 0.0f, 1.0f);
+    const float umbraFade = clampf(1.0f - totalLift / std::max(1.0f, 22.0f * s), 0.0f, 1.0f);
 
     outScene.widthPx = std::max(1, static_cast<int>(std::ceil(w * dpiScale)));
     outScene.heightPx = std::max(1, static_cast<int>(std::ceil(h * dpiScale)));
@@ -827,109 +1224,110 @@ bool HumanoidTheme::buildGpuScene(gpu::GpuFrameScene& outScene, float dpiScale) 
 
     // 2-layer light-offset ground shadow (physical px).
     outScene.shadows.push_back(gpu::GpuSoftShadowCmd{
-        (pivot.x + 2.2f * s + airLift * 0.24f) * dpiScale,
+        (pivot.x + 2.2f * s + totalLift * 0.24f) * dpiScale,
         (pivot.y + 1.6f * s) * dpiScale,
-        26.0f * s * shScale * (1.0f + 0.08f * std::abs(ao.skewX * 3.0f)) * dpiScale,
-        6.0f * s * shScale * dpiScale,
-        0.12f, 0.12f, 0.20f, 0.18f * shAlpha
+        26.0f * s * effShScale * (1.0f + 0.08f * std::abs((ao.skewX + ws.extraSkewX) * 3.0f)) * dpiScale,
+        6.0f * s * effShScale * dpiScale,
+        0.12f, 0.12f, 0.20f, 0.18f * effShAlpha
     });
     outScene.shadows.push_back(gpu::GpuSoftShadowCmd{
         (pivot.x + 0.8f * s) * dpiScale,
         (pivot.y + 1.2f * s) * dpiScale,
-        14.5f * s * shScale * dpiScale,
-        3.2f * s * shScale * dpiScale,
-        0.10f, 0.10f, 0.18f, 0.20f * shAlpha * umbraFade
+        14.5f * s * effShScale * dpiScale,
+        3.2f * s * effShScale * dpiScale,
+        0.10f, 0.10f, 0.18f, 0.20f * effShAlpha * umbraFade
     });
 
-    auto poseHeight = [&](HumanoidPose p) -> float {
-        float hh = vd.baseHeightDip;
-        if (p == HumanoidPose::Sleep) hh *= 0.88f;
-        return hh * s;
-    };
-    auto isDirPose = [](HumanoidPose p) {
-        return p == HumanoidPose::Run || p == HumanoidPose::Pounce;
-    };
-
     Mat2D xf = Mat2D::scale(dpiScale, dpiScale);
-    xf = Mat2D::multiply(xf, Mat2D::translate(pivot.x + shiverOffset_, pivot.y - airLift - ao.flipHopDip + ao.breathOffset));
-    xf = Mat2D::multiply(xf, Mat2D::rotate(ao.tiltRad + spinAngle_));
-    xf = Mat2D::multiply(xf, Mat2D::skewX(ao.skewX));
-
-    const HumanoidMipSprite* drawSpr = sprA;
-    float drawH = poseHeight(actualCur);
-    float localSx = 1.0f;
-    float flipSignX = 1.0f;
-    float headYaw = ao.headYawRad;
-    float bodyYaw = ao.bodyYawRad;
-
-    if (isDirPose(ao.curPose)) {
-        if (!ao.useSideView) {
-            HumanoidPose frontActual = HumanoidPose::Idle;
-            const HumanoidMipSprite* sprFront = samplePoseSprite(pack, HumanoidPose::Idle, 0, frontActual);
-            if (!sprFront) sprFront = samplePoseSprite(pack, HumanoidPose::Action, 0, frontActual);
-            if (sprFront && sprFront->colorTexId != 0 && sprFront->surfaceTexId != 0) {
-                drawSpr = sprFront;
-                drawH = poseHeight(frontActual);
-            }
-            flipSignX = 1.0f;
-            headYaw = clampf(ao.turnYawRad * 1.25f, -0.72f, 0.72f);
-            bodyYaw = clampf(ao.turnYawRad * 0.85f, -0.58f, 0.58f);
-            localSx = std::max(0.90f, std::cos(ao.turnYawRad * 0.45f));
-            xf = Mat2D::multiply(xf, Mat2D::rotate(ao.turnYawRad * 0.07f));
-        } else {
-            flipSignX = (ao.sideSign >= 0.0f) ? 1.0f : -1.0f;
-            localSx = (0.88f + 0.12f * smoothstep(0.46f, 1.35f, std::abs(ao.turnYawRad))) * flipSignX;
-            float resYaw = clampf((ao.turnYawRad - flipSignX * 1.08f) * 0.65f, -0.55f, 0.55f);
-            headYaw = resYaw;
-            bodyYaw = resYaw * 0.72f;
-        }
-    } else {
-        localSx = std::max(0.90f, std::cos(ao.bodyYawRad * 0.35f));
+    xf = Mat2D::multiply(xf, Mat2D::translate(pivot.x + shiverOffset_, pivot.y - totalLift - ao.flipHopDip + ao.breathOffset));
+    xf = Mat2D::multiply(xf, Mat2D::rotate(ao.tiltRad));
+    xf = Mat2D::multiply(xf, Mat2D::skewX(ao.skewX + ws.extraSkewX));
+    if (ws.anyActive) {
+        xf = Mat2D::multiply(xf, Mat2D::translate(0.0f, ws.comY));
+        xf = Mat2D::multiply(xf, Mat2D::rotate(ws.rollRad));
+        xf = Mat2D::multiply(xf, Mat2D::scale(ws.scaleX, ws.scaleY));
+        xf = Mat2D::multiply(xf, Mat2D::translate(0.0f, -ws.comY));
     }
 
-    xf = Mat2D::multiply(xf, Mat2D::scale(ao.scaleX * ao.depthScale * localSx, ao.scaleY * ao.depthScale));
+    const PoseDrawPlan plan = resolvePoseDrawPlan(pack, vd, ao, ws, sprA, targetH, true);
+    if (!plan.spr) return false;
+    if (std::abs(plan.extraRotateRad) > 1e-6f) {
+        xf = Mat2D::multiply(xf, Mat2D::rotate(plan.extraRotateRad));
+    }
+    xf = Mat2D::multiply(xf, Mat2D::scale(ao.scaleX * ao.depthScale * plan.localSx, ao.scaleY * ao.depthScale));
 
-    const auto& baseLvl = drawSpr->mips.levels[0];
+    const HumanoidMipSprite* drawSpr = plan.spr;
+    const float drawH = plan.drawH;
+    const float flipSignX = plan.flipSignX;
+    const float headYaw = plan.headYawRad;
+    const float bodyYaw = plan.bodyYawRad;
+    const float effHeadPitch = plan.headPitchRad;
+    const float effBodyPitch = plan.bodyPitchRad;
+
+    std::array<LayeredSpriteDraw, 5> draws{};
+    const size_t drawCount = collectLayeredDraws(*drawSpr, drawH, isPixel, ao, ws, draws);
     const float ds = drawH / drawSpr->contentH;
-    const float dstW = static_cast<float>(baseLvl.width) * ds;
-    const float dstH = static_cast<float>(baseLvl.height) * ds;
-    const float effScale = std::max(0.001f, std::max(std::hypot(xf.a, xf.b), std::hypot(xf.c, xf.d)));
 
-    gpu::GpuVolumetricSpriteCmd sc{};
-    sc.colorTexId = drawSpr->colorTexId;
-    sc.surfaceTexId = drawSpr->surfaceTexId;
-    sc.colorPbgra = baseLvl.pbgra.data();
-    sc.colorW = baseLvl.width;
-    sc.colorH = baseLvl.height;
-    sc.surfaceRgba = drawSpr->surface.data.data();
-    sc.surfaceDim = SpriteSurfaceMap::kDim;
-    sc.matA = xf.a; sc.matB = xf.b; sc.matC = xf.c; sc.matD = xf.d;
-    sc.matTx = xf.tx; sc.matTy = xf.ty;
-    sc.dstLeft = -drawSpr->pivotX * ds;
-    sc.dstTop = -drawSpr->pivotY * ds;
-    sc.dstRight = (static_cast<float>(baseLvl.width) - drawSpr->pivotX) * ds;
-    sc.dstBottom = (static_cast<float>(baseLvl.height) - drawSpr->pivotY) * ds;
-    sc.alpha = 1.0f;
-    sc.desaturate = ao.desaturate;
-    sc.sharpBilinear = vd.isPixel ? 1.0f : 0.0f;
-    sc.sharpPxPerSrcX = std::max(1.0f, (dstW * effScale) / static_cast<float>(std::max(1, baseLvl.width)));
-    sc.sharpPxPerSrcY = std::max(1.0f, (dstH * effScale) / static_cast<float>(std::max(1, baseLvl.height)));
-    sc.headYawRad = headYaw;
-    sc.bodyYawRad = bodyYaw;
-    sc.headPitchRad = ao.headPitchRad;
-    sc.bodyPitchRad = ao.bodyPitchRad;
-    sc.neckV = 0.54f;
-    sc.parallaxStrength = vd.isPixel ? 0.38f : 1.0f;
-    sc.shadeStrength = vd.isPixel ? 0.22f : 1.0f;
-    sc.rimStrength = vd.isPixel ? 0.28f : 1.0f;
-    sc.groundAo = groundAo;
-    sc.flipSignX = flipSignX;
-    sc.rimR = lerpf(1.0f, spec_.accentColor.r, 0.25f);
-    sc.rimG = lerpf(1.0f, spec_.accentColor.g, 0.25f);
-    sc.rimB = lerpf(1.0f, spec_.accentColor.b, 0.25f);
-    sc.useRowWarp = (!vd.isPixel && ao.useRowWarp);
-    if (sc.useRowWarp) sc.rowWarps = ao.rowWarps;
-    outScene.sprites.push_back(sc);
+    for (size_t di = 0; di < drawCount; ++di) {
+        const auto& d = draws[di];
+        if (!d.mips || !d.mips->valid() || !d.surface || d.colorTexId == 0 || d.surfaceTexId == 0) continue;
+        Mat2D layerXf = xf;
+        const bool hasPivotXf = (std::abs(d.rotateRad) > 1e-5f ||
+                                 std::abs(d.scaleX - 1.0f) > 1e-4f ||
+                                 std::abs(d.scaleY - 1.0f) > 1e-4f);
+        if (hasPivotXf) {
+            layerXf = Mat2D::multiply(layerXf, Mat2D::translate(d.localAnchorX, d.localAnchorY));
+            if (std::abs(d.rotateRad) > 1e-5f) layerXf = Mat2D::multiply(layerXf, Mat2D::rotate(d.rotateRad));
+            if (std::abs(d.scaleX - 1.0f) > 1e-4f || std::abs(d.scaleY - 1.0f) > 1e-4f) {
+                layerXf = Mat2D::multiply(layerXf, Mat2D::scale(d.scaleX, d.scaleY));
+            }
+            layerXf = Mat2D::multiply(layerXf, Mat2D::translate(-d.localAnchorX, -d.localAnchorY));
+        }
+        const auto& baseLvl = d.mips->levels[0];
+        const float dstW = static_cast<float>(baseLvl.width) * ds * bt.widthPad;
+        const float dstH = static_cast<float>(baseLvl.height) * ds;
+        const float effScale = std::max(0.001f, std::max(std::hypot(layerXf.a, layerXf.b), std::hypot(layerXf.c, layerXf.d)));
+
+        gpu::GpuVolumetricSpriteCmd sc{};
+        sc.colorTexId = d.colorTexId;
+        sc.surfaceTexId = d.surfaceTexId;
+        sc.colorPbgra = baseLvl.pbgra.data();
+        sc.colorW = baseLvl.width;
+        sc.colorH = baseLvl.height;
+        sc.surfaceRgba = d.surface->data.data();
+        sc.surfaceDim = SpriteSurfaceMap::kDim;
+        sc.matA = layerXf.a; sc.matB = layerXf.b; sc.matC = layerXf.c; sc.matD = layerXf.d;
+        sc.matTx = layerXf.tx; sc.matTy = layerXf.ty;
+        sc.dstLeft = (d.offsetX - d.pivotX) * ds * bt.widthPad;
+        sc.dstTop = (d.offsetY - d.pivotY) * ds;
+        sc.dstRight = (d.offsetX + static_cast<float>(baseLvl.width) - d.pivotX) * ds * bt.widthPad;
+        sc.dstBottom = (d.offsetY + static_cast<float>(baseLvl.height) - d.pivotY) * ds;
+        sc.alpha = 1.0f;
+        sc.desaturate = ao.desaturate;
+        sc.sharpBilinear = isPixel ? 1.0f : 0.0f;
+        sc.sharpPxPerSrcX = std::max(1.0f, (dstW * effScale) / static_cast<float>(std::max(1, baseLvl.width)));
+        sc.sharpPxPerSrcY = std::max(1.0f, (dstH * effScale) / static_cast<float>(std::max(1, baseLvl.height)));
+        sc.headYawRad = headYaw;
+        sc.bodyYawRad = bodyYaw;
+        sc.headPitchRad = effHeadPitch;
+        sc.bodyPitchRad = effBodyPitch;
+        sc.neckV = 0.54f;
+        sc.parallaxStrength = (isPixel ? 0.38f : 1.0f) * d.parallaxMul;
+        sc.shadeStrength = isPixel ? 0.22f : 1.0f;
+        sc.rimStrength = isPixel ? 0.28f : 1.0f;
+        sc.groundAo = groundAo;
+        sc.flipSignX = flipSignX;
+        sc.rimR = lerpf(1.0f, spec_.accentColor.r, 0.25f);
+        sc.rimG = lerpf(1.0f, spec_.accentColor.g, 0.25f);
+        sc.rimB = lerpf(1.0f, spec_.accentColor.b, 0.25f);
+        sc.bodyMode = bt.modeFloat;
+        sc.bodyWidthPad = bt.widthPad;
+        sc.useRowWarp = (!isPixel && d.useRowWarp);
+        if (sc.useRowWarp) {
+            sc.rowWarps = d.rowWarps;
+        }
+        outScene.sprites.push_back(sc);
+    }
 
     // Export active particles as lightweight GPU quads (dust puffs, sparkles, click rings).
     if (particles_.hasAlive()) {
@@ -998,7 +1396,6 @@ void HumanoidTheme::renderStateSample(Canvas2D& canvas, HumanoidExpr expr, int v
     scale_ = scale;
     const int safeVar = std::clamp(variant, 0, static_cast<int>(spec_.variants.size()) - 1);
     ensureVariantLoaded(safeVar);
-    const auto& vd = spec_.variants[safeVar];
     const auto& pack = stylePacks_[safeVar];
 
     ChaseOutput fake{};
@@ -1055,7 +1452,6 @@ void HumanoidTheme::renderStateSample(Canvas2D& canvas, HumanoidExpr expr, int v
         ao.runFrameB = ao.runFrameA;
     }
 
-    (void)vd;
     renderHumanoid(canvas, pivot, expr, safeVar, ao, airH * scale,
                    fake.shadowScale, fake.shadowAlpha, timeSec, dpiScale);
     scale_ = prevScale;
@@ -1130,6 +1526,42 @@ void HumanoidTheme::renderTurnSample(Canvas2D& canvas, int variant, float turnYa
                    (locoOverride == ChaseState::PounceAir) ? 0.82f : 1.0f,
                    (locoOverride == ChaseState::PounceAir) ? 0.72f : 1.0f,
                    0.45f, dpiScale);
+    scale_ = prevScale;
+}
+
+void HumanoidTheme::renderWheelSample(Canvas2D& canvas, int variant, float flipRad, float twirlRad,
+                                      float twirlDir, Vec2 pivot, float scale, float dpiScale) {
+    const float prevScale = scale_;
+    const WheelAxisAnimator prevFlip = wheelFlip_;
+    const WheelAxisAnimator prevTwirl = wheelTwirl_;
+    scale_ = scale;
+    wheelFlip_.reset();
+    wheelTwirl_.reset();
+    if (std::abs(flipRad) > 1e-4f) {
+        wheelFlip_.active = true;
+        wheelFlip_.angle = flipRad;
+        wheelFlip_.dir = (flipRad >= 0.0f) ? 1.0f : -1.0f;
+        wheelFlip_.duration = kTau;
+        wheelFlip_.elapsed = std::min(std::abs(flipRad), kTau);
+    }
+    if (std::abs(twirlRad) > 1e-4f) {
+        wheelTwirl_.active = true;
+        wheelTwirl_.angle = twirlRad;
+        wheelTwirl_.dir = (twirlDir >= 0.0f) ? 1.0f : -1.0f;
+        wheelTwirl_.duration = kTau;
+        wheelTwirl_.elapsed = std::min(std::abs(twirlRad), kTau);
+    }
+    HumanoidAnimOutput ao{};
+    ao.curPose = HumanoidPose::Idle;
+    ao.prevPose = ao.curPose;
+    ao.poseCrossfade = 1.0f;
+    ao.scaleX = 1.0f;
+    ao.scaleY = 1.0f;
+    ao.depthScale = 1.0f;
+    ao.sideSign = 1.0f;
+    renderHumanoid(canvas, pivot, HumanoidExpr::Normal, variant, ao, 0.0f, 1.0f, 1.0f, 0.45f, dpiScale);
+    wheelFlip_ = prevFlip;
+    wheelTwirl_ = prevTwirl;
     scale_ = prevScale;
 }
 

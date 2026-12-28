@@ -12,6 +12,7 @@ namespace ac::ui {
 struct SettingsActionFlags {
     bool themeChanged = false;
     bool variantChanged = false;
+    bool cosplayChanged = false;
     bool pointerModeChanged = false;
     bool pointerSizeChanged = false;
     bool gpuModeToggled = false;
@@ -53,9 +54,12 @@ public:
     void onMouseWheel(float dx, float dy);
 
     SettingsActionFlags buildFrame(AppController& ctrl, double dt, ImDrawData*& outDrawData);
+    void renderDrawDataSw(ImDrawData* drawData);
     SettingsActionFlags renderFrame(AppController& ctrl, double dt);
+    void invalidateRendererTextures();
     const Canvas2D& canvas() const { return uiCanvas_; }
     const Canvas2D& previewCanvas() const { return previewCanvas_; }
+    uint64_t previewRevision() const { return previewRevision_; }
     static constexpr ImTextureID previewTextureId() { return 42001u; }
 
     int width() const { return targetW_; }
@@ -86,6 +90,11 @@ private:
     std::unique_ptr<ITheme> previewTheme_;
     std::string previewThemeId_;
     int previewVariant_ = -1;
+    std::string previewCosplayOutfit_;
+    std::string previewCosplayHeadwear_;
+    std::string previewCosplayAppendage_;
+    BodyType previewBodyType_ = BodyType::Chibi;
+    uint64_t previewRevision_ = 1;
     double previewTime_ = 0.0;
 
     int pendingAction_ = -1; // 0=click/happy, 1=right/dance, 2=drag prop, 3=shake

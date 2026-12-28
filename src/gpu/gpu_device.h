@@ -1,6 +1,5 @@
 #pragma once
 
-#include "core/canvas2d.h"
 #include "gpu_types.h"
 #include <cstdint>
 #include <memory>
@@ -29,7 +28,8 @@ public:
 
     virtual void resize(int w, int h) = 0;
     virtual bool renderImGui(ImDrawData* drawData, const Canvas2D* previewCanvas,
-                             uint64_t previewTexId, uint32_t clearColorBgra) = 0;
+                             uint64_t previewTexId, uint32_t clearColorBgra,
+                             uint64_t previewRevision = 0) = 0;
     virtual void releaseSurface() = 0;
 };
 
@@ -39,6 +39,7 @@ public:
 
     virtual bool isAvailable() const = 0;
     virtual std::string backendName() const = 0;
+    virtual std::string adapterName() const { return {}; }
 
     virtual std::unique_ptr<IGpuOverlaySurface> createOverlaySurface(
         void* nativeInstance, const wchar_t* className, bool releaseOnHide) = 0;
@@ -48,6 +49,16 @@ public:
     virtual bool renderSceneToCanvasForTest(const GpuFrameScene& scene,
                                             Canvas2D& outCanvas,
                                             double* outGpuMs = nullptr) = 0;
+    virtual bool renderImGuiToCanvasForTest(ImDrawData* drawData,
+                                            const Canvas2D* previewCanvas,
+                                            uint64_t previewTexId,
+                                            uint32_t clearColorBgra,
+                                            Canvas2D& outCanvas,
+                                            double* outGpuMs = nullptr) {
+        (void)drawData; (void)previewCanvas; (void)previewTexId;
+        (void)clearColorBgra; (void)outCanvas; (void)outGpuMs;
+        return false;
+    }
 };
 
 std::unique_ptr<IGpuDevice> createPlatformGpuDevice();

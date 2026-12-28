@@ -83,8 +83,8 @@ HumanoidSpec makeCodexSpec() {
 HumanoidSpec makeDeepSeekSpec() {
     HumanoidSpec s;
     s.id = "deepseek";
-    s.displayName = "DeepSeek · 扣铁盆鲸鱼娘";
-    s.description = "Q 版高清贴纸与日系像素双风格：鲸鱼印记大铁盆正扣头顶、摘盆干饭星眼捧碗、女仆发箍、双色鲸鳍耳、4 帧交替腿奔跑与打盹";
+    s.displayName = "DeepSeek · 大肥鱼鲸鱼娘";
+    s.description = "集成 4 套 Live2D 大肥鱼形象（幼稚小肥鱼 / 小女孩肥鱼 / Q版肥鱼 / 成年肥鱼）及经典贴纸与日系像素双风，支持鲸鱼大尾巴组件拆分与摇摆物理";
     s.assetSubpath = "agents/deepseek";
     s.accentColor = ColorF::fromHex(0x4968A8);
     s.inkColor = ColorF::fromHex(0x232B4A);
@@ -92,7 +92,11 @@ HumanoidSpec makeDeepSeekSpec() {
     s.propKind = HumanoidPropKind::DeepSeekBowl;
     s.chaseProfile = ChaseProfile::chibiAgent();
     s.variants = {
-        HumanoidVariantDef{"Q版高清贴纸 · 扣铁盆鲸鱼娘", "hd", false, false, 0, 92.0f},
+        HumanoidVariantDef{"Live2D · 幼稚小肥鱼 (扣铁盆)", "live2d_small", false, false, 0, 92.0f},
+        HumanoidVariantDef{"Live2D · 小女孩肥鱼", "live2d_medium", false, false, 0, 94.0f},
+        HumanoidVariantDef{"Live2D · Q版肥鱼", "live2d_whale", false, false, 0, 82.0f},
+        HumanoidVariantDef{"Live2D · 成年肥鱼", "live2d_adult", false, false, 0, 98.0f},
+        HumanoidVariantDef{"经典萌系贴纸 · 扣铁盆鲸鱼娘", "hd", false, false, 0, 92.0f},
         HumanoidVariantDef{"日系像素风 · 扣铁盆鲸鱼娘", "pixel", true, false, 0, 86.0f}
     };
     return s;

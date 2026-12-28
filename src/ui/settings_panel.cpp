@@ -2,6 +2,7 @@
 
 #include "core/math_utils.h"
 #include "platform/platform.h"
+#include "themes/humanoid/humanoid_cosplay.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -11,7 +12,7 @@ namespace ac::ui {
 
 namespace {
 
-constexpr ImTextureID kPreviewTexId = 42001u;
+constexpr ImTextureID kPreviewTexId = SettingsPanel::previewTextureId();
 constexpr float kBaseFontSize = 16.5f;
 constexpr float kBasePreviewPx = 208.0f;
 
@@ -159,6 +160,9 @@ void SettingsPanel::shutdown() {
     previewTheme_.reset();
     previewThemeId_.clear();
     previewThemeId_.shrink_to_fit();
+    previewCosplayOutfit_.clear();
+    previewCosplayHeadwear_.clear();
+    previewCosplayAppendage_.clear();
     previewVariant_ = -1;
     uiCanvas_.release();
     previewCanvas_.release();
@@ -169,6 +173,22 @@ void SettingsPanel::shutdown() {
         ctx_ = nullptr;
     }
     initialized_ = false;
+}
+
+void SettingsPanel::invalidateRendererTextures() {
+    renderer_.shutdown();
+    if (!ctx_) return;
+    ImGui::SetCurrentContext(ctx_);
+    ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
+    for (ImTextureData* tex : pio.Textures) {
+        if (!tex || tex->Status == ImTextureStatus_Destroyed) continue;
+        tex->SetTexID(ImTextureID_Invalid);
+        if (!tex->WantDestroyNextFrame && tex->Pixels != nullptr) {
+            tex->SetStatus(ImTextureStatus_WantCreate);
+        } else {
+            tex->SetStatus(ImTextureStatus_Destroyed);
+        }
+    }
 }
 
 void SettingsPanel::applyAccentStyle(ColorF accent) {
@@ -232,6 +252,10 @@ void SettingsPanel::ensurePreviewTheme(AppController& ctrl) {
             rOpts.followMode = ctrl.config().followMode;
             rOpts.offset = {0.0f, 0.0f};
             rOpts.stripCornerBadge = ctrl.config().stripCornerBadge;
+            rOpts.cosplayOutfit = ctrl.config().cosplayOutfit;
+            rOpts.cosplayHeadwear = ctrl.config().cosplayHeadwear;
+            rOpts.cosplayAppendage = ctrl.config().cosplayAppendage;
+            rOpts.bodyType = ctrl.config().bodyType;
             rOpts.packDir = packDir;
             rOpts.pngDecoder = ctrl.pngDecoder();
             previewTheme_->initialize(rOpts);
@@ -239,6 +263,10 @@ void SettingsPanel::ensurePreviewTheme(AppController& ctrl) {
                                             {previewPx_ * 0.50f, previewPx_ * 0.56f});
             previewThemeId_ = id;
             previewVariant_ = var;
+            previewCosplayOutfit_ = ctrl.config().cosplayOutfit;
+            previewCosplayHeadwear_ = ctrl.config().cosplayHeadwear;
+            previewCosplayAppendage_ = ctrl.config().cosplayAppendage;
+            previewBodyType_ = ctrl.config().bodyType;
             previewDirty_ = true;
         }
     } else if (previewVariant_ != var) {
@@ -247,6 +275,20 @@ void SettingsPanel::ensurePreviewTheme(AppController& ctrl) {
         previewDirty_ = true;
     }
     if (previewTheme_) {
+        if (previewCosplayOutfit_ != ctrl.config().cosplayOutfit ||
+            previewCosplayHeadwear_ != ctrl.config().cosplayHeadwear ||
+            previewCosplayAppendage_ != ctrl.config().cosplayAppendage) {
+            previewCosplayOutfit_ = ctrl.config().cosplayOutfit;
+            previewCosplayHeadwear_ = ctrl.config().cosplayHeadwear;
+            previewCosplayAppendage_ = ctrl.config().cosplayAppendage;
+            previewTheme_->setCosplay(previewCosplayOutfit_, previewCosplayHeadwear_, previewCosplayAppendage_);
+            previewDirty_ = true;
+        }
+        if (previewBodyType_ != ctrl.config().bodyType) {
+            previewBodyType_ = ctrl.config().bodyType;
+            previewTheme_->setBodyType(previewBodyType_);
+            previewDirty_ = true;
+        }
         previewTheme_->setStripCornerBadge(ctrl.config().stripCornerBadge);
         previewTheme_->setChaseSpeed(ctrl.config().chaseSpeed);
         previewTheme_->setFollowMode(ctrl.config().followMode);
@@ -266,6 +308,7 @@ void SettingsPanel::updatePreview(AppController& ctrl, double dt) {
     const double stepDt = clampf(static_cast<float>(previewAccumDt_), 0.008f, 0.08f);
     previewAccumDt_ = 0.0;
     previewDirty_ = false;
+    ++previewRevision_;
     previewCanvas_.clear();
 
     const float ps = static_cast<float>(previewPx_);
@@ -358,10 +401,10 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
     ImGui::Begin("##AnimatedCursorSettings", nullptr, winFlags);
 
     // Header
-    ColorF ac = ctrl.activeMeta().accentColor;
-    ImGui::TextColored(ImVec4(ac.r, ac.g, ac.b, 1.0f), "AnimatedCursor 设置面板");
+    ColorF accent = ctrl.activeMeta().accentColor;
+    ImGui::TextColored(ImVec4(accent.r, accent.g, accent.b, 1.0f), "AnimatedCursor 设置面板");
     ImGui::SameLine();
-    ImGui::TextDisabled("· 跨平台 C++20 丝滑动漫伴随光标");
+    ImGui::TextDisabled("· 跨平台丝滑动漫伴随光标 · 桌面宠 & Cos 中转站");
     ImGui::SameLine(io.DisplaySize.x - 112.0f * s);
     if (ImGui::Button("隐藏面板", ImVec2(94.0f * s, 0))) {
         flags.closeRequested = true;
@@ -399,6 +442,7 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
         ctrl.resetDefaults();
         flags.pointerModeChanged = true;
         flags.pointerSizeChanged = true;
+        flags.gpuModeToggled = true;
     }
     ImGui::EndChild();
 
@@ -407,7 +451,7 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
     // Right column: Theme, Variant, Placement Offset, Pointer & Performance
     ImGui::BeginChild("##RightControls", ImVec2(0, 0), ImGuiChildFlags_Borders);
 
-    ImGui::TextColored(ImVec4(ac.r, ac.g, ac.b, 1.0f), "1. 主题与外观");
+    ImGui::TextColored(ImVec4(accent.r, accent.g, accent.b, 1.0f), "1. 主题与外观");
     const auto& entries = ctrl.registry().entries();
     int curThemeIdx = 0;
     for (size_t i = 0; i < entries.size(); ++i) {
@@ -445,13 +489,102 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
         ImGui::TextWrapped("%s", ctrl.activeMeta().description.c_str());
     }
 
+    const bool isAniVariant = (ctrl.activeMeta().id == "anya" && ctrl.config().variantIndex >= 2);
+    if (ctrl.activeMeta().supportsCosplay && !isAniVariant) {
+        int bt = static_cast<int>(ctrl.config().bodyType);
+        ImGui::TextDisabled("体型比例");
+        ImGui::SameLine();
+        if (ImGui::RadioButton("标准比例", &bt, 0)) ctrl.setBodyType(BodyType::Standard);
+        ImGui::SameLine();
+        if (ImGui::RadioButton("幼态小短腿 (推荐)", &bt, 1)) ctrl.setBodyType(BodyType::Chibi);
+        ImGui::SameLine();
+        if (ImGui::RadioButton("超Q豆丁", &bt, 2)) ctrl.setBodyType(BodyType::Mini);
+
+        ImGui::Spacing();
+        ImGui::TextColored(ImVec4(accent.r, accent.g, accent.b, 1.0f), "Cos 中转站（服装 · 头饰 · 尾翼自由混搭）");
+        const auto& catalog = cosplayCatalog();
+        const std::string& baseId = ctrl.activeMeta().id;
+        const std::string& curOutfit = ctrl.config().cosplayOutfit;
+        const std::string& curHw = ctrl.config().cosplayHeadwear;
+        const std::string& curApp = ctrl.config().cosplayAppendage;
+
+        auto renderWardrobeCombo = [&](const char* comboLabel, const std::string& currentId,
+                                       const char* noneOptionLabel, bool onlyAppendages,
+                                       auto partNameFn, auto applyFn) {
+            std::string originalLabel = "角色原装";
+            if (const auto* baseItem = findWardrobeItem(baseId);
+                baseItem && (!onlyAppendages || baseItem->hasAppendage)) {
+                const std::string& ownName = partNameFn(*baseItem);
+                if (!ownName.empty()) {
+                    originalLabel = "角色原装（" + ownName + "）";
+                }
+            }
+            std::string previewLabel = originalLabel;
+            if (noneOptionLabel && currentId == "none") {
+                previewLabel = noneOptionLabel;
+            } else if (const auto* item = findWardrobeItem(currentId);
+                       item && item->id != baseId && (!onlyAppendages || item->hasAppendage)) {
+                previewLabel = item->displayName + " · " + partNameFn(*item);
+            }
+            if (!ImGui::BeginCombo(comboLabel, previewLabel.c_str())) return;
+
+            const bool baseSel = currentId.empty() || currentId == baseId;
+            if (ImGui::Selectable(originalLabel.c_str(), baseSel)) {
+                applyFn("");
+                flags.cosplayChanged = true;
+            }
+            if (baseSel) ImGui::SetItemDefaultFocus();
+
+            if (noneOptionLabel) {
+                const bool noneSel = (currentId == "none");
+                if (ImGui::Selectable(noneOptionLabel, noneSel)) {
+                    applyFn("none");
+                    flags.cosplayChanged = true;
+                }
+                if (noneSel) ImGui::SetItemDefaultFocus();
+            }
+
+            for (const auto& item : catalog) {
+                if (item.id == baseId || (onlyAppendages && !item.hasAppendage)) continue;
+                const std::string itemLabel = item.displayName + " · " + partNameFn(item);
+                const bool sel = (currentId == item.id);
+                if (ImGui::Selectable(itemLabel.c_str(), sel)) {
+                    applyFn(item.id);
+                    flags.cosplayChanged = true;
+                }
+                if (sel) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        };
+
+        renderWardrobeCombo(
+            "换装服装", curOutfit, nullptr, false,
+            [](const WardrobeItemInfo& it) -> const std::string& { return it.outfitName; },
+            [&](const std::string& id) { ctrl.setCosplayOutfit(id); });
+
+        renderWardrobeCombo(
+            "换装头饰", curHw, "无头饰（摘下）", false,
+            [](const WardrobeItemInfo& it) -> const std::string& { return it.headwearName; },
+            [&](const std::string& id) { ctrl.setCosplayHeadwear(id); });
+
+        renderWardrobeCombo(
+            "特殊部位（尾巴/翅膀）", curApp, "无特殊部位（隐藏）", true,
+            [](const WardrobeItemInfo& it) -> const std::string& { return it.appendageName; },
+            [&](const std::string& id) { ctrl.setCosplayAppendage(id); });
+
+        if (ImGui::Button("还原原装")) {
+            ctrl.resetCosplay();
+            flags.cosplayChanged = true;
+        }
+    }
+
     ImGui::Separator();
 
-    ImGui::TextColored(ImVec4(ac.r, ac.g, ac.b, 1.0f), "2. 位置、速度与尺寸（运动按方向追逐 · 常态归位右下角）");
+    ImGui::TextColored(ImVec4(accent.r, accent.g, accent.b, 1.0f), "2. 位置、速度与尺寸（运动按方向追逐 · 常态归位右下角）");
     int fm = static_cast<int>(ctrl.config().followMode);
     if (ImGui::RadioButton("物理追逐模式", &fm, 0)) ctrl.setFollowMode(FollowMode::Chase);
     ImGui::SameLine();
-    if (ImGui::RadioButton("跟手模式 (1:1 紧随不脱离)", &fm, 1)) ctrl.setFollowMode(FollowMode::Direct);
+    if (ImGui::RadioButton("跟手模式 (随方向紧随 · 自动绕行)", &fm, 1)) ctrl.setFollowMode(FollowMode::Direct);
 
     float ox = ctrl.config().offsetX;
     float oy = ctrl.config().offsetY;
@@ -472,9 +605,16 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
     if (ImGui::SliderFloat("垂直偏移 Y", &oy, -160.0f, 200.0f, "%.0f px")) {
         ctrl.setOffset({ox, oy});
     }
-    if (ImGui::SliderFloat("角色缩放", &scale, 0.50f, 2.50f, "%.2fx")) {
+    if (ImGui::SliderFloat("角色缩放", &scale, 0.25f, 4.00f, "%.2fx")) {
         ctrl.setScale(scale);
     }
+    if (ImGui::Button("0.6x 小巧")) { ctrl.setScale(0.60f); }
+    ImGui::SameLine();
+    if (ImGui::Button("1.0x 默认")) { ctrl.setScale(1.00f); }
+    ImGui::SameLine();
+    if (ImGui::Button("1.6x 偏大")) { ctrl.setScale(1.60f); }
+    ImGui::SameLine();
+    if (ImGui::Button("2.5x 超大")) { ctrl.setScale(2.50f); }
     const bool directMode = (ctrl.config().followMode == FollowMode::Direct);
     if (directMode) ImGui::BeginDisabled();
     char speedFmt[64]{};
@@ -493,11 +633,11 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
 
     ImGui::Separator();
 
-    ImGui::TextColored(ImVec4(ac.r, ac.g, ac.b, 1.0f), "3. 系统指针与性能");
+    ImGui::TextColored(ImVec4(accent.r, accent.g, accent.b, 1.0f), "3. 系统指针与性能");
     int pm = static_cast<int>(ctrl.config().pointerMode);
-    if (ImGui::RadioButton("主题光点", &pm, 0)) { ctrl.setPointerMode(PointerMode::AccentDot); flags.pointerModeChanged = true; }
+    if (ImGui::RadioButton("迷你箭头 (推荐)", &pm, 1)) { ctrl.setPointerMode(PointerMode::MiniArrow); flags.pointerModeChanged = true; }
     ImGui::SameLine();
-    if (ImGui::RadioButton("迷你箭头", &pm, 1)) { ctrl.setPointerMode(PointerMode::MiniArrow); flags.pointerModeChanged = true; }
+    if (ImGui::RadioButton("主题光点", &pm, 0)) { ctrl.setPointerMode(PointerMode::AccentDot); flags.pointerModeChanged = true; }
     ImGui::SameLine();
     if (ImGui::RadioButton("保留系统指针(远程兼容)", &pm, 2)) { ctrl.setPointerMode(PointerMode::KeepSystem); flags.pointerModeChanged = true; }
     float ptrScale = ctrl.config().pointerScale;
@@ -512,18 +652,27 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
     ImGui::SameLine();
     if (ImGui::RadioButton("120 FPS (极致丝滑)", &fps, 120)) ctrl.setTargetFps(120);
     ImGui::SameLine();
-    bool gpuOn = ctrl.config().gpuRendering;
+    bool gpuSupported = ctrl.gpuHardwareSupported();
+    bool gpuOn = gpuSupported && ctrl.config().gpuRendering;
+    if (!gpuSupported) ImGui::BeginDisabled();
     if (ImGui::Checkbox("GPU 加速", &gpuOn)) {
         ctrl.setGpuRendering(gpuOn);
         flags.gpuModeToggled = true;
     }
+    if (!gpuSupported) ImGui::EndDisabled();
     ImGui::SameLine();
     if (ctrl.gpuBackendActive()) {
-        ImGui::TextDisabled("· %s", ctrl.activeGpuBackendName().c_str());
-    } else if (gpuOn) {
-        ImGui::TextDisabled("· 回退CPU");
+        if (!ctrl.gpuAdapterName().empty()) {
+            ImGui::TextDisabled("· %s (%s)", ctrl.activeGpuBackendName().c_str(), ctrl.gpuAdapterName().c_str());
+        } else {
+            ImGui::TextDisabled("· %s", ctrl.activeGpuBackendName().c_str());
+        }
+    } else if (!gpuSupported) {
+        ImGui::TextDisabled("· CPU (未检测到可用硬件GPU)");
+    } else if (!ctrl.config().gpuRendering) {
+        ImGui::TextDisabled("· CPU (已关闭)");
     } else {
-        ImGui::TextDisabled("· CPU");
+        ImGui::TextDisabled("· 回退CPU");
     }
 
     if (ctrl.activeMeta().supportsCornerStripToggle) {
@@ -544,7 +693,7 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
         lastStatusRefresh_ = previewTime_;
     }
 
-    ImGui::TextColored(ImVec4(ac.r, ac.g, ac.b, 1.0f), "4. 热更新与开机服务");
+    ImGui::TextColored(ImVec4(accent.r, accent.g, accent.b, 1.0f), "4. 热更新与开机服务");
     if (cachedStartupSupported_) {
         bool startupOn = cachedStartupEnabled_;
         if (ImGui::Checkbox("开机自启服务", &startupOn)) {
@@ -581,15 +730,19 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
     return flags;
 }
 
-SettingsActionFlags SettingsPanel::renderFrame(AppController& ctrl, double dt) {
-    ImDrawData* drawData = nullptr;
-    SettingsActionFlags flags = buildFrame(ctrl, dt, drawData);
-    if (!drawData) return flags;
+void SettingsPanel::renderDrawDataSw(ImDrawData* drawData) {
+    if (!drawData) return;
     if (uiCanvas_.width() != targetW_ || uiCanvas_.height() != targetH_) {
         uiCanvas_.resize(targetW_, targetH_);
     }
     renderer_.registerPreviewTexture(kPreviewTexId, &previewCanvas_);
     renderer_.render(drawData, uiCanvas_, 0xFF1C1923u);
+}
+
+SettingsActionFlags SettingsPanel::renderFrame(AppController& ctrl, double dt) {
+    ImDrawData* drawData = nullptr;
+    SettingsActionFlags flags = buildFrame(ctrl, dt, drawData);
+    renderDrawDataSw(drawData);
     return flags;
 }
 

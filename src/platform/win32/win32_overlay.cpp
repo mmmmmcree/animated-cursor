@@ -84,33 +84,31 @@ bool Win32Overlay::ensureSurface(int w, int h) {
     return true;
 }
 
-void Win32Overlay::presentScene(const gpu::GpuFrameScene& scene, int screenX, int screenY, bool pixelsDirty) {
-    if (gpuSurface_) {
-        gpuSurface_->presentScene(scene, screenX, screenY, pixelsDirty);
-    }
+bool Win32Overlay::presentScene(const gpu::GpuFrameScene& scene, int screenX, int screenY, bool pixelsDirty) {
+    if (!gpuSurface_) return false;
+    return gpuSurface_->presentScene(scene, screenX, screenY, pixelsDirty);
 }
 
-void Win32Overlay::present(const Canvas2D& canvas, int screenX, int screenY, uint8_t globalAlpha, bool pixelsDirty) {
-    if (canvas.width() <= 0 || canvas.height() <= 0) return;
+bool Win32Overlay::present(const Canvas2D& canvas, int screenX, int screenY, uint8_t globalAlpha, bool pixelsDirty) {
+    if (canvas.width() <= 0 || canvas.height() <= 0) return true;
     if (gpuSurface_) {
-        gpuSurface_->presentCanvas(canvas, screenX, screenY, globalAlpha, pixelsDirty);
-        return;
+        return gpuSurface_->presentCanvas(canvas, screenX, screenY, globalAlpha, pixelsDirty);
     }
-    if (!ensureCpuWindow()) return;
+    if (!ensureCpuWindow()) return false;
     const bool sizeChanged = (!dib_ || canvas.width() != width_ || canvas.height() != height_);
     if (!sizeChanged && visible_ && !pixelsDirty) {
         if (screenX == lastScreenX_ && screenY == lastScreenY_ && globalAlpha == lastAlpha_) {
-            return;
+            return true;
         }
         if (globalAlpha == lastAlpha_) {
             POINT ptDst{screenX, screenY};
             UpdateLayeredWindow(hwnd_, nullptr, &ptDst, nullptr, nullptr, nullptr, 0, nullptr, 0);
             lastScreenX_ = screenX;
             lastScreenY_ = screenY;
-            return;
+            return true;
         }
     }
-    if (!ensureSurface(canvas.width(), canvas.height())) return;
+    if (!ensureSurface(canvas.width(), canvas.height())) return false;
     if (pixelsDirty || sizeChanged) {
         std::memcpy(bits_, canvas.data(), canvas.byteSize());
     }
@@ -127,6 +125,7 @@ void Win32Overlay::present(const Canvas2D& canvas, int screenX, int screenY, uin
         ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
         visible_ = true;
     }
+    return true;
 }
 
 void Win32Overlay::hide() {

@@ -7,6 +7,7 @@
 #include "core/particle_system.h"
 #include "core/sdf_rig.h"
 #include "core/theme.h"
+#include "core/wheel_motion.h"
 #include <array>
 #include <vector>
 
@@ -25,6 +26,7 @@ public:
         Dance,
         DragOrb,
         BarrelRoll,
+        WheelSpin,
         SpinFall,
         PouncePrep,
         PounceAir,
@@ -157,6 +159,8 @@ private:
     double actionStart_ = -10.0;
     double actionUntil_ = -10.0;
     double nextSleepSmoke_ = 0.0;
+    WheelAxisAnimator flip_;
+    WheelAxisAnimator twirl_;
 
     GestureTracker gesture_;
     double gestureCooldown_ = -10.0;

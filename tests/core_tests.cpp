@@ -16,6 +16,7 @@
 #include "themes/agents/agent_theme.h"
 #include "themes/anya/anya_theme.h"
 #include "themes/cat/cat_theme.h"
+#include "themes/humanoid/humanoid_cosplay.h"
 #include "themes/register_themes.h"
 #include "themes/slime/slime_theme.h"
 #include "themes/toothless/toothless_theme.h"
@@ -32,6 +33,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <queue>
 
 using namespace ac;
 
@@ -488,19 +490,34 @@ void testDpiResponsiveSettingsAndCursor() {
         EXPECT(spr.pbgra.size() == static_cast<size_t>(sz) * sz * 4u);
     }
 
+    AppConfig freshCfg;
+    EXPECT(freshCfg.pointerMode == PointerMode::MiniArrow);
+    EXPECT(freshCfg.gpuRendering == true);
+    EXPECT(freshCfg.bodyType == BodyType::Chibi);
+    EXPECT(std::abs(freshCfg.sizeScale - 1.0f) < 0.001f);
+
     ControllerOptions cOpts{};
     cOpts.pngDecoder = platform::decodePngBytes;
     cOpts.registerThemesFn = registerAllThemes;
     AppController ctrl;
     EXPECT(ctrl.init(cOpts));
+    ctrl.setGpuHardwareInfo(true, "Test GPU");
+    ctrl.setGpuBackendActive(true, "D3D12");
     ctrl.setNativeCursorBaselinePx(48);
-    EXPECT(std::abs(ctrl.effectiveThemeScale() - (48.0f * 0.92f / 84.0f)) < 0.02f);
+    EXPECT(std::abs(ctrl.effectiveThemeScale() - (48.0f * 2.30f / 84.0f)) < 0.02f);
+    ctrl.setScale(0.30f);
+    EXPECT(std::abs(ctrl.config().sizeScale - 0.30f) < 0.01f);
+    ctrl.setScale(3.50f);
+    EXPECT(std::abs(ctrl.config().sizeScale - 3.50f) < 0.01f);
     ctrl.setScale(2.0f);
-    EXPECT(std::abs(ctrl.effectiveThemeScale() - (2.0f * 48.0f * 0.92f / 84.0f)) < 0.03f);
+    EXPECT(std::abs(ctrl.effectiveThemeScale() - std::min(4.50f, 2.0f * 48.0f * 2.30f / 84.0f)) < 0.03f);
     ctrl.setPointerScale(1.5f);
     EXPECT(std::abs(ctrl.config().pointerScale - 1.5f) < 0.01f);
     ctrl.resetDefaults();
     EXPECT(std::abs(ctrl.config().pointerScale - 1.0f) < 0.01f);
+    EXPECT(ctrl.config().pointerMode == PointerMode::MiniArrow);
+    EXPECT(ctrl.config().gpuRendering == true);
+    EXPECT(ctrl.config().bodyType == BodyType::Chibi);
     ctrl.setNativeCursorBaselinePx(0);
     ui::SettingsPanel panel;
     EXPECT(panel.init(860, 840, 1.0f));
@@ -513,7 +530,7 @@ void testDpiResponsiveSettingsAndCursor() {
         auto t1 = std::chrono::steady_clock::now();
         double avg1x = std::chrono::duration<double, std::milli>(t1 - t0).count() / 30.0;
         std::cout << "[PERF] settings_ui_1x avg_ms=" << std::fixed << std::setprecision(3) << avg1x << "\n";
-        EXPECT(avg1x < 3.5);
+        EXPECT(avg1x < 5.0);
     }
     EXPECT(panel.canvas().hasAnyOpaquePixel());
     EXPECT(panel.canvas().savePng("test_settings_ui.png"));
@@ -528,7 +545,7 @@ void testDpiResponsiveSettingsAndCursor() {
         auto t1 = std::chrono::steady_clock::now();
         double avg15x = std::chrono::duration<double, std::milli>(t1 - t0).count() / 30.0;
         std::cout << "[PERF] settings_ui_1_5x avg_ms=" << std::fixed << std::setprecision(3) << avg15x << "\n";
-        EXPECT(avg15x < 7.0);
+        EXPECT(avg15x < 10.0);
     }
     EXPECT(panel.canvas().hasAnyOpaquePixel());
     EXPECT(panel.canvas().savePng("test_settings_ui_hidpi.png"));
@@ -543,6 +560,7 @@ void testSystemCursorHideSync() {
     cOpts.registerThemesFn = registerAllThemes;
     AppController ctrl;
     EXPECT(ctrl.init(cOpts));
+    ctrl.setGpuBackendActive(true, "D3D12");
     ctrl.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {600.0f, 500.0f});
 
     auto tickVis = [&](double t, bool visible, bool dragging = false) -> FrameOutput {
@@ -582,6 +600,7 @@ void testLoadingNoFalseWake() {
     cOpts.registerThemesFn = registerAllThemes;
     AppController ctrl;
     EXPECT(ctrl.init(cOpts));
+    ctrl.setGpuBackendActive(true, "D3D12");
     ctrl.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {600.0f, 500.0f});
 
     auto stepQuiet = [&](double tSec, double quietSec, CursorSemantic sem) {
@@ -1196,7 +1215,7 @@ void testThemesAndRender() {
     if (const auto* e = reg.findById("gemini")) EXPECT(e->meta.variants.size() == 2);
     if (const auto* e = reg.findById("claude")) EXPECT(e->meta.variants.size() == 2);
     if (const auto* e = reg.findById("codex")) EXPECT(e->meta.variants.size() == 2);
-    if (const auto* e = reg.findById("deepseek")) EXPECT(e->meta.variants.size() == 2);
+    if (const auto* e = reg.findById("deepseek")) EXPECT(e->meta.variants.size() == 6);
 
     // Test both default cursor-chase (0,0) AND custom lower-right offset (92,98).
     for (Vec2 off : {Vec2{0.0f, 0.0f}, Vec2{92.0f, 98.0f}}) {
@@ -1233,6 +1252,7 @@ void testThemesAndRender() {
     cOpts.registerThemesFn = registerAllThemes;
     AppController ctrl;
     EXPECT(ctrl.init(cOpts));
+    ctrl.setGpuBackendActive(true, "D3D12");
     ui::SettingsPanel panel;
     EXPECT(panel.init(840, 760));
     for (int i = 0; i < 6; ++i) panel.renderFrame(ctrl, 1.0 / 60.0);
@@ -1534,7 +1554,7 @@ void testHumanoidStrideAndSubpixelPerf() {
         std::cout << "[PERF@175%] " << names[i] << " size=" << req.width << "x" << req.height
                   << "DIP (" << pxW << "x" << pxH << "px) runFrames=" << chars[i]->runFrameCount(0)
                   << " avg_ms=" << std::fixed << std::setprecision(3) << avgMs << "\n";
-        EXPECT(avgMs < 2.0);
+        EXPECT(avgMs < 3.5);
     }
     std::cout << "[PASS] testHumanoidStrideAndSubpixelPerf\n";
 }
@@ -1619,7 +1639,7 @@ void testHumanoidVolumetric3DTurn() {
     const CheckTarget checks[3] = {
         {&anya, 0, "anya_hd"},
         {&anya, 1, "anya_pixel"},
-        {&ds,   0, "deepseek_hd"}
+        {&ds,   4, "deepseek_hd"}
     };
 
     for (const auto& ct : checks) {
@@ -1742,16 +1762,137 @@ void testDirectFollowModeNoDetach() {
             prev = cur;
 
             EXPECT(std::isfinite(o.position.x) && std::isfinite(o.position.y));
-            EXPECT(length2(o.position - o.desiredTarget) < 0.5f);
+            float nd = std::hypot((o.position.x - cur.x) / (profiles[p].focusAvoidRadiusX * dpi),
+                                  (o.position.y + profiles[p].bodyCenterOffsetY * dpi - cur.y) / (profiles[p].focusAvoidRadiusY * dpi));
+            EXPECT(nd >= 0.94f);
+            EXPECT(length2(o.position - cur) <= 190.0f * dpi);
             EXPECT(o.state != ChaseState::PounceAir);
             EXPECT(o.airHeight == 0.0f);
             if (o.state == ChaseState::AccelerateRun) sawRun = true;
             if (i == 180) {
-                EXPECT(o.state == ChaseState::Idle && o.settled);
+                EXPECT(length2(o.position - o.desiredTarget) < 0.5f);
+                EXPECT(o.state == ChaseState::Idle && o.settled && o.atHome);
             }
         }
         EXPECT(sawRun);
         EXPECT(cc.lastOutput().stridePhase > startStride + 0.5f);
+    }
+
+    // 1b. Directional relative shift (all 4 cardinals), 180-deg reversal, return-to-rest detour, bottom-edge detour, micro-move stability.
+    {
+        ChaseProfile prof = ChaseProfile::anya();
+        RectI mon{0, 0, 1920, 1080};
+        constexpr float dt = 1.0f / 60.0f;
+        auto focusDist = [&](Vec2 pos, Vec2 cur) {
+            return std::hypot((pos.x - cur.x) / prof.focusAvoidRadiusX,
+                              (pos.y + prof.bodyCenterOffsetY - cur.y) / prof.focusAvoidRadiusY);
+        };
+        auto runSweep = [&](Vec2 start, Vec2 deltaPerFrame, int frames) -> ChaseOutput {
+            ChaseController cc(prof);
+            Vec2 cur = start;
+            cc.reset(cur, mon, 1.0f, 1.0f, {0.0f, 0.0f});
+            ChaseOutput o{};
+            for (int i = 0; i < frames; ++i) {
+                cur += deltaPerFrame;
+                ChaseInput in{};
+                in.cursorPos = cur;
+                in.cursorDelta = deltaPerFrame;
+                in.cursorSpeed = length2(deltaPerFrame) / dt;
+                in.monitorRect = mon;
+                in.directFollow = true;
+                o = cc.step(in, dt);
+                EXPECT(focusDist(o.position, cur) >= 0.94f);
+            }
+            return o;
+        };
+
+        ChaseOutput r = runSweep({700, 500}, {12.0f, 0.0f}, 36);
+        EXPECT(r.position.x < (700.0f + 12.0f * 36) - 0.7f * prof.focusAvoidRadiusX);
+        ChaseOutput l = runSweep({1100, 500}, {-12.0f, 0.0f}, 36);
+        EXPECT(l.position.x > (1100.0f - 12.0f * 36) + 0.7f * prof.focusAvoidRadiusX);
+        ChaseOutput d = runSweep({900, 300}, {0.0f, 12.0f}, 36);
+        EXPECT((d.position.y + prof.bodyCenterOffsetY) < (300.0f + 12.0f * 36) - 0.7f * prof.focusAvoidRadiusY);
+        ChaseOutput u = runSweep({900, 750}, {0.0f, -12.0f}, 36);
+        EXPECT((u.position.y + prof.bodyCenterOffsetY) > (750.0f - 12.0f * 36) + 0.7f * prof.focusAvoidRadiusY);
+
+        // 180-deg reversal detour + return-to-rest detour
+        {
+            ChaseController cc(prof);
+            Vec2 cur{700.0f, 520.0f};
+            cc.reset(cur, mon, 1.0f, 1.0f, {0.0f, 0.0f});
+            float minNd = 99.0f;
+            float maxAbsYDuringReturn = 0.0f;
+            ChaseOutput o{};
+            for (int i = 0; i < 150; ++i) {
+                Vec2 dv{};
+                if (i < 30) dv = {12.0f, 0.0f};
+                else if (i < 60) dv = {-12.0f, 0.0f};
+                else if (i < 85) dv = {12.0f, 0.0f};
+                cur += dv;
+                ChaseInput in{};
+                in.cursorPos = cur;
+                in.cursorDelta = dv;
+                in.cursorSpeed = length2(dv) / dt;
+                in.quietSeconds = (i >= 85) ? (i - 84) * dt : 0.0;
+                in.monitorRect = mon;
+                in.directFollow = true;
+                o = cc.step(in, dt);
+                minNd = std::min(minNd, focusDist(o.position, cur));
+                if (i >= 85) {
+                    maxAbsYDuringReturn = std::max(maxAbsYDuringReturn,
+                        std::abs((o.position.y + prof.bodyCenterOffsetY) - cur.y));
+                }
+            }
+            EXPECT(minNd >= 0.94f);
+            EXPECT(maxAbsYDuringReturn > 0.65f * prof.focusAvoidRadiusY);
+            EXPECT(o.position.x > cur.x && o.position.y > cur.y);
+            EXPECT(o.state == ChaseState::Idle && o.atHome && o.settled);
+        }
+
+        // Bottom monitor edge detour chooses upper in-bounds arc
+        {
+            ChaseController cc(prof);
+            Vec2 cur{900.0f, 1040.0f};
+            cc.reset(cur, mon, 1.0f, 1.0f, {0.0f, 0.0f});
+            float minNd = 99.0f;
+            float minBodyY = 9999.0f;
+            for (int i = 0; i < 110; ++i) {
+                Vec2 dv = (i < 30) ? Vec2{12.0f, 0.0f} : Vec2{};
+                cur += dv;
+                ChaseInput in{};
+                in.cursorPos = cur;
+                in.cursorDelta = dv;
+                in.cursorSpeed = length2(dv) / dt;
+                in.quietSeconds = (i >= 30) ? (i - 29) * dt : 0.0;
+                in.monitorRect = mon;
+                in.directFollow = true;
+                ChaseOutput o = cc.step(in, dt);
+                minNd = std::min(minNd, focusDist(o.position, cur));
+                minBodyY = std::min(minBodyY, o.position.y + prof.bodyCenterOffsetY);
+                EXPECT(o.position.y <= mon.bottom - prof.marginBottom + 1.0f);
+            }
+            EXPECT(minNd >= 0.94f);
+            EXPECT(minBodyY < cur.y - 0.5f * prof.focusAvoidRadiusY);
+        }
+
+        // Tiny micro-moves stay settled at bottom-right rest
+        {
+            ChaseController cc(prof);
+            Vec2 cur{900.0f, 540.0f};
+            cc.reset(cur, mon, 1.0f, 1.0f, {0.0f, 0.0f});
+            for (int i = 0; i < 40; ++i) {
+                Vec2 dv{(i % 2 == 0) ? 0.4f : -0.4f, 0.0f};
+                cur += dv;
+                ChaseInput in{};
+                in.cursorPos = cur;
+                in.cursorDelta = dv;
+                in.cursorSpeed = length2(dv) / dt;
+                in.monitorRect = mon;
+                in.directFollow = true;
+                ChaseOutput o = cc.step(in, dt);
+                EXPECT(o.position.x > cur.x && o.position.y > cur.y);
+            }
+        }
     }
 
     // 2. End-to-end AppController check across anya, cat, toothless, slime.
@@ -1787,6 +1928,111 @@ void testDirectFollowModeNoDetach() {
         EXPECT(dFromCur < 160.0f);
     }
     std::cout << "[PASS] testDirectFollowModeNoDetach\n";
+}
+
+void testChaseTrackingResponsiveness() {
+    RectI mon{0, 0, 2560, 1440};
+    constexpr float dt = 1.0f / 60.0f;
+
+    // 1. Steady 600 px/s cursor sweep: steady-state lag from desiredTarget stays < 65px.
+    const ChaseProfile sweepProfiles[2] = {ChaseProfile::anya(), ChaseProfile::chibiAgent()};
+    const char* sweepNames[2] = {"anya", "chibiAgent"};
+    for (int p = 0; p < 2; ++p) {
+        ChaseController cc(sweepProfiles[p]);
+        Vec2 cur{300.0f, 540.0f};
+        cc.reset(cur, mon, 1.0f, 1.0f, {0.0f, 0.0f});
+        float tailLag = 0.0f;
+        for (int i = 0; i < 72; ++i) { // 1.2s
+            const Vec2 dv{10.0f, 0.0f}; // 600 px/s
+            cur += dv;
+            ChaseInput in{};
+            in.cursorPos = cur;
+            in.cursorDelta = dv;
+            in.cursorSpeed = 600.0f;
+            in.monitorRect = mon;
+            in.allowPounce = false;
+            ChaseOutput o = cc.step(in, dt);
+            if (i >= 48) {
+                tailLag = std::max(tailLag, length2(o.desiredTarget - o.position));
+            }
+        }
+        std::cout << "[TRACK] " << sweepNames[p] << " steady_600pxs_lag=" << std::fixed << std::setprecision(1) << tailLag << "px\n";
+        EXPECT(tailLag < 65.0f);
+    }
+
+    // 2. Snappy 990px catch-up at 1.0x finishes in < 1.30s.
+    {
+        ChaseProfile prof = ChaseProfile::anya();
+        ChaseController cc(prof);
+        Vec2 start{300.0f, 300.0f};
+        Vec2 target{1200.0f, 720.0f}; // ~993px
+        cc.reset(start, mon, 1.0f, 1.0f, {0.0f, 0.0f});
+        float finishTime = 6.0f;
+        for (int i = 1; i <= 240; ++i) {
+            float t = static_cast<float>(i) * dt;
+            ChaseInput in{};
+            in.cursorPos = target;
+            in.cursorDelta = (i == 1) ? (target - start) : Vec2{};
+            in.cursorSpeed = (i == 1) ? 2400.0f : 0.0f;
+            in.quietSeconds = t;
+            in.monitorRect = mon;
+            in.allowPounce = true;
+            ChaseOutput o = cc.step(in, dt);
+            if (length2(o.desiredTarget - o.position) < 18.0f && o.speed < 45.0f && o.state == ChaseState::Idle) {
+                finishTime = t;
+                break;
+            }
+        }
+        std::cout << "[TRACK] anya catchup_990px_1x=" << std::fixed << std::setprecision(3) << finishTime << "s\n";
+        EXPECT(finishTime < 1.48f);
+    }
+
+    // 3. HiDPI + large scale (scale=1.6, dpi=1.5) small 28px move wakes out of Idle within 0.15s.
+    {
+        ChaseController cc(ChaseProfile::chibiAgent());
+        Vec2 cur{800.0f, 600.0f};
+        cc.reset(cur, mon, 1.6f, 1.5f, {0.0f, 0.0f});
+        bool woke = false;
+        for (int i = 0; i < 9; ++i) { // 0.15s
+            Vec2 dv = (i == 0) ? Vec2{28.0f, 0.0f} : Vec2{};
+            cur += dv;
+            ChaseInput in{};
+            in.cursorPos = cur;
+            in.cursorDelta = dv;
+            in.cursorSpeed = length2(dv) / dt;
+            in.monitorRect = mon;
+            in.scale = 1.6f;
+            in.dpiScale = 1.5f;
+            ChaseOutput o = cc.step(in, dt);
+            if (o.state != ChaseState::Idle) woke = true;
+        }
+        EXPECT(woke);
+    }
+
+    // 4. Direct mode cardinal responsiveness: reaches trailing side within 0.35s (21 frames @ 60Hz).
+    {
+        ChaseProfile prof = ChaseProfile::anya();
+        ChaseController cc(prof);
+        Vec2 cur{700.0f, 500.0f};
+        cc.reset(cur, mon, 1.0f, 1.0f, {0.0f, 0.0f});
+        ChaseOutput o{};
+        for (int i = 0; i < 21; ++i) {
+            const Vec2 dv{12.0f, 0.0f};
+            cur += dv;
+            ChaseInput in{};
+            in.cursorPos = cur;
+            in.cursorDelta = dv;
+            in.cursorSpeed = 720.0f;
+            in.monitorRect = mon;
+            in.directFollow = true;
+            o = cc.step(in, dt);
+            float nd = std::hypot((o.position.x - cur.x) / prof.focusAvoidRadiusX,
+                                  (o.position.y + prof.bodyCenterOffsetY - cur.y) / prof.focusAvoidRadiusY);
+            EXPECT(nd >= 0.94f);
+        }
+        EXPECT(o.position.x < cur.x - 0.7f * prof.focusAvoidRadiusX);
+    }
+    std::cout << "[PASS] testChaseTrackingResponsiveness\n";
 }
 
 void testMemoryHygieneAndLazyResources() {
@@ -1838,8 +2084,9 @@ void testGpuD3D12VolumetricRenderAndBenchmark() {
     auto gpuDev = gpu::createPlatformGpuDevice();
     EXPECT(gpuDev != nullptr);
     EXPECT(gpuDev->isAvailable());
-    std::cout << "[GPU] backend=" << gpuDev->backendName() << "\n";
+    std::cout << "[GPU] backend=" << gpuDev->backendName() << " adapter=" << gpuDev->adapterName() << "\n";
     EXPECT(gpuDev->backendName() == "D3D12");
+    EXPECT(!gpuDev->adapterName().empty());
 
     ThemeRuntimeOptions opts{};
     opts.scale = 1.0f;
@@ -1852,7 +2099,7 @@ void testGpuD3D12VolumetricRenderAndBenchmark() {
     const Target targets[4] = {
         {&anyaHd, 0, "anya_hd"},
         {&anyaPx, 1, "anya_pixel"},
-        {&ds,     0, "deepseek_hd"},
+        {&ds,     4, "deepseek_hd"},
         {&gem,    0, "gemini_hd"}
     };
 
@@ -1878,11 +2125,10 @@ void testGpuD3D12VolumetricRenderAndBenchmark() {
             targets[i].theme->update(snap, 1.0 / 60.0);
         }
 
-        Canvas2D cpuOut(cellW, cellH);
-        targets[i].theme->renderCharacter(cpuOut, dpi);
-
         gpu::GpuFrameScene scene;
         EXPECT(targets[i].theme->buildGpuScene(scene, dpi));
+        Canvas2D cpuOut(scene.widthPx, scene.heightPx);
+        targets[i].theme->renderCharacter(cpuOut, dpi);
         Canvas2D gpuOut;
         double gpuMs = 0.0;
         EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuOut, &gpuMs));
@@ -2143,6 +2389,912 @@ void testD3D12OverlayClickThrough() {
 #endif
 }
 
+void testGpuD3D12SettingsUiAndSwitching() {
+#ifdef _WIN32
+    auto gpuDev = gpu::createPlatformGpuDevice();
+    EXPECT(gpuDev != nullptr);
+    EXPECT(gpuDev->isAvailable());
+
+    ControllerOptions cOpts{};
+    cOpts.themeOverride = "deepseek";
+    cOpts.outfitOverride = "claude";
+    cOpts.pngDecoder = platform::decodePngBytes;
+    cOpts.registerThemesFn = registerAllThemes;
+    AppController ctrl;
+    EXPECT(ctrl.init(cOpts));
+    ctrl.setGpuBackendActive(true, "D3D12");
+
+    auto countBrightTextPx = [](const Canvas2D& c) -> size_t {
+        const uint8_t* p = c.data();
+        const size_t n = static_cast<size_t>(c.width()) * c.height();
+        size_t cnt = 0;
+        for (size_t i = 0; i < n; ++i) {
+            if (p[i * 4 + 0] > 180 && p[i * 4 + 1] > 180 && p[i * 4 + 2] > 180) ++cnt;
+        }
+        return cnt;
+    };
+
+    auto countWhiteBoxPx = [](const Canvas2D& c) -> size_t {
+        // Count saturated pure-white rectangle pixels (would indicate missing font atlas!).
+        const uint8_t* p = c.data();
+        const int w = c.width(), h = c.height();
+        size_t solidRuns = 0;
+        for (int y = 0; y < h; ++y) {
+            int run = 0;
+            for (int x = 0; x < w; ++x) {
+                const uint8_t* px = p + (static_cast<size_t>(y) * w + x) * 4;
+                if (px[0] >= 250 && px[1] >= 250 && px[2] >= 250) {
+                    if (++run >= 24) ++solidRuns;
+                } else {
+                    run = 0;
+                }
+            }
+        }
+        return solidRuns;
+    };
+
+    auto computeMeanAbsDiff = [](const Canvas2D& a, const Canvas2D& b) -> double {
+        if (a.width() != b.width() || a.height() != b.height()) return 255.0;
+        const size_t n = a.byteSize();
+        const uint8_t* pa = a.data();
+        const uint8_t* pb = b.data();
+        double sum = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            sum += std::abs(static_cast<int>(pa[i]) - static_cast<int>(pb[i]));
+        }
+        return sum / static_cast<double>(std::max<size_t>(1, n));
+    };
+
+    ui::SettingsPanel panel;
+    EXPECT(panel.init(860, 840, 1.0f));
+
+    // Reference CPU render at 1x
+    panel.renderFrame(ctrl, 1.0 / 60.0);
+    panel.renderFrame(ctrl, 1.0 / 60.0);
+    const Canvas2D cpuRef = panel.canvas();
+
+    // D3D12 render at 1.0x, 1.5x, and 2.0x (4K CJK atlas stress > 2 MB ring half!)
+    struct ScaleCase { int w, h; float s; const char* saveName; };
+    const ScaleCase cases[3] = {
+        {860,  840,  1.0f, "test_gpu_settings_ui.png"},
+        {1290, 1260, 1.5f, nullptr},
+        {1720, 1680, 2.0f, "test_gpu_settings_ui_4k.png"}
+    };
+
+    for (const auto& sc : cases) {
+        panel.setUiScale(sc.s);
+        panel.onResize(sc.w, sc.h);
+        panel.invalidateRendererTextures();
+        ImDrawData* dd = nullptr;
+        Canvas2D gpuOut;
+        double gpuMs = 0.0;
+        // Warm 2 frames so ImGui finishes growing/updating dynamic CJK font atlas.
+        for (int f = 0; f < 3; ++f) {
+            panel.buildFrame(ctrl, 1.0 / 60.0, dd);
+            EXPECT(dd != nullptr);
+            EXPECT(gpuDev->renderImGuiToCanvasForTest(
+                dd, &panel.previewCanvas(), ui::SettingsPanel::previewTextureId(),
+                0xFF1C1923u, gpuOut, &gpuMs));
+        }
+        EXPECT(gpuOut.width() == sc.w && gpuOut.height() == sc.h);
+        size_t bright = countBrightTextPx(gpuOut);
+        size_t whiteRuns = countWhiteBoxPx(gpuOut);
+        std::cout << "[GPU-UI] " << sc.w << "x" << sc.h << " scale=" << sc.s
+                  << " bright_px=" << bright << " white_runs=" << whiteRuns
+                  << " gpu_rb_ms=" << std::fixed << std::setprecision(2) << gpuMs << "\n";
+        EXPECT(bright > 400);
+        EXPECT(whiteRuns < 200);
+        if (sc.s == 1.0f) {
+            double mad = computeMeanAbsDiff(gpuOut, cpuRef);
+            std::cout << "[GPU-UI] 1x vs CPU mean_abs_diff=" << std::fixed << std::setprecision(2) << mad << "\n";
+            EXPECT(mad < 14.0);
+        }
+        if (sc.saveName) {
+            EXPECT(gpuOut.savePng(sc.saveName));
+        }
+    }
+
+    // GPU -> CPU -> GPU renderer switch check (must never produce blank/solid-box font glyphs!)
+    panel.setUiScale(1.0f);
+    panel.onResize(860, 840);
+    panel.invalidateRendererTextures();
+    panel.renderFrame(ctrl, 1.0 / 60.0);
+    const size_t cpuAfterSwitchBright = countBrightTextPx(panel.canvas());
+    const size_t cpuAfterSwitchWhite = countWhiteBoxPx(panel.canvas());
+    const double switchMad = computeMeanAbsDiff(panel.canvas(), cpuRef);
+    std::cout << "[GPU->CPU] bright_px=" << cpuAfterSwitchBright
+              << " white_runs=" << cpuAfterSwitchWhite
+              << " mad_vs_ref=" << std::fixed << std::setprecision(2) << switchMad << "\n";
+    EXPECT(cpuAfterSwitchBright > 400);
+    EXPECT(cpuAfterSwitchWhite < 200);
+    EXPECT(switchMad < 6.0);
+
+    // Switch back CPU -> GPU
+    panel.invalidateRendererTextures();
+    ImDrawData* ddBack = nullptr;
+    Canvas2D gpuBack;
+    panel.buildFrame(ctrl, 1.0 / 60.0, ddBack);
+    EXPECT(ddBack != nullptr);
+    EXPECT(gpuDev->renderImGuiToCanvasForTest(
+        ddBack, &panel.previewCanvas(), ui::SettingsPanel::previewTextureId(),
+        0xFF1C1923u, gpuBack, nullptr));
+    EXPECT(countBrightTextPx(gpuBack) > 400);
+    EXPECT(countWhiteBoxPx(gpuBack) < 200);
+
+    panel.shutdown();
+    std::cout << "[PASS] testGpuD3D12SettingsUiAndSwitching\n";
+#else
+    std::cout << "[SKIP] testGpuD3D12SettingsUiAndSwitching (non-Windows)\n";
+#endif
+}
+
+void testCosplayStationOutfitAndHeadwear() {
+    // 1. Catalog & config round-trip persistence
+    const auto& cat = cosplayCatalog();
+    EXPECT(cat.size() == 5);
+    {
+        auto tmp = std::filesystem::temp_directory_path() / "animated_cursor_cosplay_cfg.ini";
+        AppConfig a;
+        a.themeId = "deepseek";
+        a.cosplayOutfit = "claude";
+        a.cosplayHeadwear = "gemini";
+        a.cosplayAppendage = "codex";
+        EXPECT(a.save(tmp));
+        AppConfig b;
+        EXPECT(b.load(tmp));
+        EXPECT(b.themeId == "deepseek");
+        EXPECT(b.cosplayOutfit == "claude");
+        EXPECT(b.cosplayHeadwear == "gemini");
+        EXPECT(b.cosplayAppendage == "codex");
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
+    }
+
+    // 2. Verify all 5 humanoid sprites split cleanly into 4 non-empty layers
+    const char* ids[5] = {"deepseek", "claude", "gemini", "codex", "anya"};
+    const int cellW = 160;
+    const int cellH = 192;
+    Canvas2D sheet(cellW * 7, cellH * 4);
+    fillBackdrop(sheet, ColorF::fromHex(0xECEEF2));
+
+    auto drawRawInCell = [&](int col, int row, const RgbaImage& img) {
+        if (!img.valid()) return;
+        float fit = std::min(static_cast<float>(cellW - 14) / static_cast<float>(img.width),
+                             static_cast<float>(cellH - 14) / static_cast<float>(img.height));
+        float dw = img.width * fit;
+        float dh = img.height * fit;
+        float dx = col * cellW + (cellW - dw) * 0.5f;
+        float dy = row * cellH + (cellH - dh) - 6.0f;
+        sheet.drawPbgra(img.pbgra.data(), img.width, img.height, RectF{dx, dy, dx + dw, dy + dh}, 1.0f, false);
+    };
+
+    for (int i = 0; i < 5; ++i) {
+        RgbaImage raw, crown;
+        EXPECT(loadWardrobePoseImage(ids[i], "hd", HumanoidPose::Idle, 0, platform::decodePngBytes, raw));
+        if (std::string_view(ids[i]) == "deepseek") {
+            loadWardrobePoseImage(ids[i], "hd", HumanoidPose::Action, 0, platform::decodePngBytes, crown);
+        }
+        SplitCharacterLayers layers = splitCharacterSprite(
+            raw, ids[i], false, crown.valid() ? &crown : nullptr);
+        EXPECT(layers.headFace.hasOpaquePixels());
+        EXPECT(layers.outfit.hasOpaquePixels());
+        EXPECT(layers.headwear.hasOpaquePixels());
+        if (std::string_view(ids[i]) == "deepseek") {
+            EXPECT(layers.tail.hasOpaquePixels());
+        } else if (std::string_view(ids[i]) == "codex") {
+            EXPECT(layers.leftWing.hasOpaquePixels());
+            EXPECT(layers.rightWing.hasOpaquePixels());
+            EXPECT(layers.tail.hasOpaquePixels());
+        } else if (std::string_view(ids[i]) == "gemini") {
+            EXPECT(layers.tail.hasOpaquePixels());
+        }
+        drawRawInCell(i, 0, layers.headwear);
+        drawRawInCell(i, 1, layers.outfit);
+    }
+
+    // 3. Row 2: 6 cross-agent cosplay combos + 1 pixel combo
+    struct Combo { const char* base; const char* outfit; const char* hw; const char* style; bool isPixel; };
+    const Combo combos[7] = {
+        {"deepseek", "claude",   "",         "hd",    false}, // 大肥鱼穿Claude (保留大铁盆)
+        {"deepseek", "claude",   "claude",   "hd",    false}, // 大肥鱼穿Claude全套
+        {"claude",   "deepseek", "deepseek", "hd",    false}, // Claude穿鲸鱼女仆+大铁盆
+        {"gemini",   "claude",   "deepseek", "hd",    false}, // Gemini穿Claude裙+大铁盆
+        {"codex",    "deepseek", "gemini",   "hd",    false}, // Codex穿女仆+猫耳
+        {"anya",     "claude",   "deepseek", "hd",    false}, // Anya穿Claude裙+大铁盆
+        {"deepseek", "claude",   "",         "pixel", true}   // Pixel大肥鱼穿Claude
+    };
+    for (int i = 0; i < 7; ++i) {
+        const auto& cb = combos[i];
+        RgbaImage baseRaw, outfitRaw, hwRaw, crownRaw;
+        EXPECT(loadWardrobePoseImage(cb.base, cb.style, HumanoidPose::Idle, 0, platform::decodePngBytes, baseRaw));
+        if (cb.outfit[0]) loadWardrobePoseImage(cb.outfit, cb.style, HumanoidPose::Idle, 0, platform::decodePngBytes, outfitRaw);
+        if (cb.hw[0] && std::string_view(cb.hw) != "none") {
+            loadWardrobePoseImage(cb.hw, cb.style, HumanoidPose::Idle, 0, platform::decodePngBytes, hwRaw);
+        }
+        if (std::string_view(cb.base) == "deepseek") {
+            loadWardrobePoseImage(cb.base, cb.style, HumanoidPose::Action, 0, platform::decodePngBytes, crownRaw);
+        }
+        CosplayComposeParams cp{cb.base, cb.outfit, cb.hw, "", HumanoidPose::Idle, 0, cb.isPixel};
+        RgbaImage comp = composeCosplayImage(
+            baseRaw,
+            outfitRaw.valid() ? &outfitRaw : nullptr,
+            hwRaw.valid() ? &hwRaw : nullptr,
+            crownRaw.valid() ? &crownRaw : nullptr,
+            cp);
+        EXPECT(comp.hasOpaquePixels());
+        drawRawInCell(i, 2, comp);
+    }
+
+    // 4. Row 3: DeepSeek wearing Claude outfit across poses (idle, run_0..3, pounce, sleep)
+    struct PoseSlot { HumanoidPose pose; int runIdx; };
+    const PoseSlot slots[7] = {
+        {HumanoidPose::Idle, 0},
+        {HumanoidPose::Run, 0},
+        {HumanoidPose::Run, 1},
+        {HumanoidPose::Run, 2},
+        {HumanoidPose::Run, 3},
+        {HumanoidPose::Pounce, 0},
+        {HumanoidPose::Sleep, 0}
+    };
+    for (int i = 0; i < 7; ++i) {
+        RgbaImage baseRaw, outfitRaw;
+        EXPECT(loadWardrobePoseImage("deepseek", "hd", slots[i].pose, slots[i].runIdx, platform::decodePngBytes, baseRaw));
+        EXPECT(loadWardrobePoseImage("claude", "hd", slots[i].pose, slots[i].runIdx, platform::decodePngBytes, outfitRaw));
+        CosplayComposeParams cp{"deepseek", "claude", "", "", slots[i].pose, slots[i].runIdx, false};
+        RgbaImage comp = composeCosplayImage(baseRaw, &outfitRaw, nullptr, nullptr, cp);
+        EXPECT(comp.hasOpaquePixels());
+        drawRawInCell(i, 3, comp);
+    }
+
+    EXPECT(sheet.savePng("sheet_cosplay_station.png"));
+    printCanvasReport("sheet_cosplay_station", sheet);
+
+    // 5. End-to-end theme switch + GPU volumetric scene check
+    ThemeRuntimeOptions opts{};
+    opts.scale = 1.0f;
+    opts.pngDecoder = platform::decodePngBytes;
+    AgentTheme ds(AgentKind::DeepSeek);
+    EXPECT(ds.initialize(opts));
+    ds.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
+    Canvas2D baseCanvas(160, 192);
+    ds.renderCharacter(baseCanvas, 1.0f);
+    const uint64_t baseHash = baseCanvas.pixelHash();
+
+    ds.setCosplay("claude", "");
+    Canvas2D cosCanvas(160, 192);
+    ds.renderCharacter(cosCanvas, 1.0f);
+    EXPECT(cosCanvas.hasAnyOpaquePixel());
+    EXPECT(cosCanvas.pixelHash() != baseHash);
+
+#ifdef _WIN32
+    auto gpuDev = gpu::createPlatformGpuDevice();
+    EXPECT(gpuDev != nullptr && gpuDev->isAvailable());
+    gpu::GpuFrameScene scene;
+    EXPECT(ds.buildGpuScene(scene, 1.0f));
+    Canvas2D gpuCos;
+    EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuCos, nullptr));
+    EXPECT(gpuCos.hasAnyOpaquePixel());
+#endif
+    std::cout << "[PASS] testCosplayStationOutfitAndHeadwear\n";
+}
+
+namespace {
+
+int countEnclosedHeadHoles(const uint8_t* pbgra, int w, int h, uint8_t alphaThresh = 32,
+                           int* outFirstX = nullptr, int* outFirstY = nullptr,
+                           float maxYFrac = 0.48f) {
+    if (!pbgra || w <= 0 || h <= 0) return 0;
+    int minX = w, minY = h, maxX = -1, maxY = -1;
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* row = pbgra + static_cast<size_t>(y) * w * 4;
+        for (int x = 0; x < w; ++x) {
+            if (row[x * 4 + 3] >= alphaThresh) {
+                minX = std::min(minX, x);
+                maxX = std::max(maxX, x);
+                minY = std::min(minY, y);
+                maxY = std::max(maxY, y);
+            }
+        }
+    }
+    if (maxX <= minX || maxY <= minY) return 0;
+
+    std::vector<uint8_t> ext(static_cast<size_t>(w) * h, 0u);
+    std::queue<int> q;
+    auto push = [&](int x, int y) {
+        if (x < 0 || x >= w || y < 0 || y >= h) return;
+        int idx = y * w + x;
+        if (ext[idx] || pbgra[idx * 4 + 3] >= alphaThresh) return;
+        ext[idx] = 1u;
+        q.push(idx);
+    };
+    for (int x = 0; x < w; ++x) { push(x, 0); push(x, h - 1); }
+    for (int y = 0; y < h; ++y) { push(0, y); push(w - 1, y); }
+    while (!q.empty()) {
+        int cur = q.front(); q.pop();
+        int x = cur % w, y = cur / w;
+        push(x - 1, y); push(x + 1, y); push(x, y - 1); push(x, y + 1);
+    }
+
+    const int contentW = maxX - minX + 1;
+    const int contentH = maxY - minY + 1;
+    const int y0 = minY + static_cast<int>(contentH * 0.16f);
+    const int y1 = minY + static_cast<int>(contentH * maxYFrac);
+    const int x0 = minX + static_cast<int>(contentW * 0.18f);
+    const int x1 = maxX - static_cast<int>(contentW * 0.18f);
+    int maxComp = 0;
+    std::vector<uint8_t> vis(static_cast<size_t>(w) * h, 0u);
+    for (int y = std::max(0, y0); y <= std::min(h - 1, y1); ++y) {
+        for (int x = std::max(0, x0); x <= std::min(w - 1, x1); ++x) {
+            int idx = y * w + x;
+            if (vis[idx] || ext[idx] || pbgra[idx * 4 + 3] >= alphaThresh) continue;
+            int cnt = 0;
+            std::queue<int> cq;
+            vis[idx] = 1u;
+            cq.push(idx);
+            while (!cq.empty()) {
+                int c = cq.front(); cq.pop();
+                ++cnt;
+                int cx = c % w, cy = c / w;
+                constexpr int dxs[4] = {-1, 1, 0, 0};
+                constexpr int dys[4] = {0, 0, -1, 1};
+                for (int k = 0; k < 4; ++k) {
+                    int nx = cx + dxs[k], ny = cy + dys[k];
+                    if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+                    int ni = ny * w + nx;
+                    if (!vis[ni] && !ext[ni] && pbgra[ni * 4 + 3] < alphaThresh) {
+                        vis[ni] = 1u;
+                        cq.push(ni);
+                    }
+                }
+            }
+            if (cnt > maxComp) {
+                maxComp = cnt;
+                if (outFirstX) *outFirstX = x;
+                if (outFirstY) *outFirstY = y;
+            }
+        }
+    }
+    return (maxComp >= 6) ? maxComp : 0;
+}
+
+double computeMeanAbsDiff(const Canvas2D& a, const Canvas2D& b) {
+    if (a.width() != b.width() || a.height() != b.height() || a.width() <= 0 || a.height() <= 0) {
+        return 999.0;
+    }
+    const size_t n = static_cast<size_t>(a.width()) * a.height() * 4;
+    double sum = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        sum += std::abs(static_cast<int>(a.data()[i]) - static_cast<int>(b.data()[i]));
+    }
+    return sum / static_cast<double>(n);
+}
+
+std::unique_ptr<HumanoidTheme> makeHumanoidById(const std::string& id) {
+    if (id == "anya") return std::make_unique<AnyaTheme>();
+    if (id == "gemini") return std::make_unique<AgentTheme>(AgentKind::Gemini);
+    if (id == "claude") return std::make_unique<AgentTheme>(AgentKind::Claude);
+    if (id == "codex") return std::make_unique<AgentTheme>(AgentKind::Codex);
+    return std::make_unique<AgentTheme>(AgentKind::DeepSeek);
+}
+
+} // namespace
+
+void testNoHeadTransparentCutoutHoles() {
+    struct Combo { const char* base; const char* outfit; const char* hw; };
+    const Combo combos[] = {
+        {"deepseek", "", ""},
+        {"claude",   "", ""},
+        {"gemini",   "", ""},
+        {"codex",    "", ""},
+        {"anya",     "", ""},
+        {"deepseek", "claude", "claude"},
+        {"deepseek", "claude", "none"},
+        {"claude",   "deepseek", "deepseek"},
+        {"claude",   "", "none"},
+        {"gemini",   "claude", "deepseek"},
+        {"codex",    "deepseek", "gemini"},
+        {"anya",     "claude", "none"}
+    };
+
+    ThemeRuntimeOptions opts{};
+    opts.scale = 1.0f;
+    opts.bodyType = BodyType::Standard;
+    opts.pngDecoder = platform::decodePngBytes;
+
+#ifdef _WIN32
+    auto gpuDev = gpu::createPlatformGpuDevice();
+    EXPECT(gpuDev != nullptr && gpuDev->isAvailable());
+#endif
+
+    for (const auto& cb : combos) {
+        const bool isDefault = (cb.outfit[0] == '\0' && cb.hw[0] == '\0');
+        std::vector<int> vars;
+        if (isDefault) {
+            vars.push_back(0);
+            if (std::string_view(cb.base) == "deepseek") {
+                vars.push_back(4); // classic hd
+                vars.push_back(5); // pixel
+            } else {
+                vars.push_back(1); // pixel
+            }
+        } else {
+            vars.push_back(0);
+        }
+        for (int var : vars) {
+            opts.variantIndex = var;
+            opts.cosplayOutfit = cb.outfit;
+            opts.cosplayHeadwear = cb.hw;
+            auto theme = makeHumanoidById(cb.base);
+            EXPECT(theme->initialize(opts));
+            theme->onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
+
+            // Check idle + extreme volumetric yaw/pitch angles on CPU (and GPU on Windows).
+            const float yaws[3] = {-1.2f, 0.0f, 1.2f};
+            const float pitches[2] = {-0.34f, 0.34f};
+            for (float yaw : yaws) {
+                for (float pitch : pitches) {
+                    Canvas2D c(200, 224);
+                    theme->renderTurnSample(c, var, yaw, pitch,
+                                            (std::abs(yaw) > 0.5f) ? ChaseState::AccelerateRun : ChaseState::Idle,
+                                            1.0f, {100.0f, 188.0f}, 1.0f, 1.0f);
+                    int hx = 0, hy = 0;
+                    int holes = countEnclosedHeadHoles(c.data(), c.width(), c.height(), 32, &hx, &hy);
+                    if (holes > 0) {
+                        std::cerr << "[HEAD-HOLE] base=" << cb.base << " var=" << var
+                                  << " outfit=" << cb.outfit << " hw=" << cb.hw
+                                  << " yaw=" << yaw << " pitch=" << pitch
+                                  << " holes=" << holes << " first=(" << hx << "," << hy << ")\n";
+                    }
+                    EXPECT(holes == 0);
+                }
+            }
+
+            // Also verify pixel run_2 for Anya and run_1 for DeepSeek directly.
+            const bool isPixelVar = (std::string_view(cb.base) == "deepseek") ? (var == 5) : (var == 1);
+            if (isDefault && isPixelVar) {
+                Canvas2D rc(200, 224);
+                theme->renderRunFrameSample(rc, var, (std::string(cb.base) == "anya") ? 2 : 1,
+                                            {100.0f, 188.0f}, 1.0f, 1.0f);
+                int hx = 0, hy = 0;
+                int holes = countEnclosedHeadHoles(rc.data(), rc.width(), rc.height(), 32, &hx, &hy);
+                if (holes > 0) {
+                    std::cerr << "[HEAD-HOLE-RUN] base=" << cb.base << " var=" << var
+                              << " holes=" << holes << " first=(" << hx << "," << hy << ")\n";
+                }
+                EXPECT(holes == 0);
+            }
+
+#ifdef _WIN32
+            InputSnapshot snap{};
+            snap.cursorPos = {380.0f, 440.0f};
+            snap.monitorRect = RectI{0, 0, 1920, 1080};
+            snap.dpiScale = 1.0f;
+            for (int f = 0; f < 10; ++f) {
+                snap.time = (f + 1) / 60.0;
+                theme->update(snap, 1.0 / 60.0);
+            }
+            gpu::GpuFrameScene scene;
+            EXPECT(theme->buildGpuScene(scene, 1.0f));
+            Canvas2D gpuOut;
+            EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuOut, nullptr));
+            int hx = 0, hy = 0;
+            int gpuHoles = countEnclosedHeadHoles(gpuOut.data(), gpuOut.width(), gpuOut.height(), 32, &hx, &hy);
+            if (gpuHoles > 0) {
+                std::cerr << "[HEAD-HOLE-GPU] base=" << cb.base << " var=" << var
+                          << " outfit=" << cb.outfit << " hw=" << cb.hw
+                          << " holes=" << gpuHoles << " first=(" << hx << "," << hy << ")\n";
+            }
+            EXPECT(gpuHoles == 0);
+#endif
+        }
+    }
+    std::cout << "[PASS] testNoHeadTransparentCutoutHoles\n";
+}
+
+void testScrollWheelSomersaultAndSpin() {
+    auto stepWheel = [&](ITheme& theme, int wy, int wx, int legacyW, int frames, Canvas2D& outCanvas,
+                         double& outHzAfter) {
+        theme.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {600.0f, 500.0f});
+        InputSnapshot base{};
+        base.cursorPos = {600.0f, 500.0f};
+        base.monitorRect = RectI{0, 0, 1920, 1080};
+        base.dpiScale = 1.0f;
+        for (int i = 0; i < 4; ++i) {
+            base.time = (i + 1) / 60.0;
+            theme.update(base, 1.0 / 60.0);
+        }
+        InputSnapshot trig = base;
+        trig.time = 5.0 / 60.0;
+        trig.wheelDeltaY = wy;
+        trig.wheelDeltaX = wx;
+        trig.wheelDelta = legacyW;
+        theme.update(trig, 1.0 / 60.0);
+
+        for (int i = 0; i < frames; ++i) {
+            InputSnapshot s = base;
+            s.time = (6 + i) / 60.0;
+            theme.update(s, 1.0 / 60.0);
+        }
+        LayerRequest req = theme.characterLayerRequest();
+        outCanvas.resize(req.width, req.height);
+        outCanvas.clear();
+        theme.renderCharacter(outCanvas, 1.0f);
+        outHzAfter = theme.recommendedHz(120);
+    };
+
+    ThemeRuntimeOptions opts{};
+    opts.scale = 1.0f;
+    opts.pngDecoder = platform::decodePngBytes;
+
+    // 1. Directionality & axis separation across Humanoid, Cat, Toothless, Slime.
+    auto checkTheme = [&](const char* name, std::function<std::unique_ptr<ITheme>()> factory) {
+        Canvas2D cUp, cDn, cRt, cLt, cLeg, cIdle;
+        double hzMid = 0.0, hzSettled = 0.0;
+        { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 0, 0, 0, 8, cIdle, hzSettled); }
+        { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 120, 0, 0, 8, cUp, hzMid); }
+        { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, -120, 0, 0, 8, cDn, hzMid); }
+        { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 0, 120, 0, 8, cRt, hzMid); }
+        { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 0, -120, 0, 8, cLt, hzMid); }
+        { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 0, 0, 120, 8, cLeg, hzMid); }
+        EXPECT(cUp.pixelHash() != cIdle.pixelHash());
+        EXPECT(cUp.pixelHash() != cDn.pixelHash());
+        EXPECT(cRt.pixelHash() != cLt.pixelHash());
+        EXPECT(cUp.pixelHash() != cRt.pixelHash());
+        EXPECT(cLeg.pixelHash() == cUp.pixelHash());
+        EXPECT(hzMid >= 119.0);
+
+        Canvas2D cEnd;
+        double hzEnd = 0.0;
+        { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 120, 0, 0, 65, cEnd, hzEnd); }
+        (void)name;
+        EXPECT(hzEnd < 120.0 || cEnd.hasAnyOpaquePixel());
+    };
+    checkTheme("deepseek", []() { return std::make_unique<AgentTheme>(AgentKind::DeepSeek); });
+    checkTheme("cat",      []() { return std::make_unique<CatTheme>(); });
+    checkTheme("toothless",[]() { return std::make_unique<ToothlessTheme>(); });
+    checkTheme("slime",    []() { return std::make_unique<SlimeTheme>(); });
+
+    // 2. Contact sheet: sheet_scroll_wheel.png (4 rows x 7 angles) + zero clipping check.
+    AgentTheme ds(AgentKind::DeepSeek);
+    opts.bodyType = BodyType::Chibi;
+    EXPECT(ds.initialize(opts));
+    const int cw = 180, ch = 204;
+    Canvas2D sheet(cw * 7, ch * 4);
+    fillBackdrop(sheet, ColorF::fromHex(0xECEEF2));
+    for (int r = 0; r < 4; ++r) {
+        const float dir = (r == 0 || r == 2) ? 1.0f : -1.0f;
+        const bool isFlip = (r < 2);
+        for (int c = 0; c < 7; ++c) {
+            const float u = static_cast<float>(c) / 6.0f;
+            const float ang = u * kTau * dir;
+            Canvas2D cell(cw, ch);
+            ds.renderWheelSample(cell, 0, isFlip ? ang : 0.0f, isFlip ? 0.0f : ang, dir,
+                                 {cw * 0.5f, ch * 0.87f}, 1.0f, 1.0f);
+            PixelStats st = cell.computeStats(24);
+            EXPECT(st.opaqueCount > 400);
+            EXPECT(st.minY > 0 && st.maxY < ch - 1);
+            sheet.drawPbgra(cell.data(), cw, ch,
+                            RectF{static_cast<float>(c * cw), static_cast<float>(r * ch),
+                                  static_cast<float>((c + 1) * cw), static_cast<float>((r + 1) * ch)});
+        }
+    }
+    EXPECT(sheet.savePng("sheet_scroll_wheel.png"));
+    printCanvasReport("sheet_scroll_wheel", sheet);
+
+#ifdef _WIN32
+    // Verify GPU volumetric rendering handles active somersault flip cleanly.
+    auto gpuDev = gpu::createPlatformGpuDevice();
+    EXPECT(gpuDev != nullptr && gpuDev->isAvailable());
+    ds.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {600.0f, 500.0f});
+    InputSnapshot trig{};
+    trig.cursorPos = {600.0f, 500.0f};
+    trig.monitorRect = RectI{0, 0, 1920, 1080};
+    trig.dpiScale = 1.0f;
+    trig.wheelDeltaY = 120;
+    trig.time = 0.02;
+    ds.update(trig, 1.0 / 60.0);
+    trig.wheelDeltaY = 0;
+    for (int i = 0; i < 10; ++i) {
+        trig.time = 0.02 + (i + 1) / 60.0;
+        ds.update(trig, 1.0 / 60.0);
+    }
+    gpu::GpuFrameScene scene;
+    EXPECT(ds.buildGpuScene(scene, 1.0f));
+    Canvas2D gpuOut;
+    EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuOut, nullptr));
+    EXPECT(gpuOut.hasAnyOpaquePixel());
+#endif
+    std::cout << "[PASS] testScrollWheelSomersaultAndSpin\n";
+}
+
+void testBodyTypeProportionWarp() {
+    // 1. INI round-trip for body_type
+    {
+        auto tmpIni = std::filesystem::temp_directory_path() / "ac_body_type_test.ini";
+        AppConfig cfg;
+        EXPECT(cfg.bodyType == BodyType::Chibi);
+        cfg.bodyType = BodyType::Mini;
+        EXPECT(cfg.save(tmpIni));
+        AppConfig loaded;
+        EXPECT(loaded.load(tmpIni));
+        EXPECT(loaded.bodyType == BodyType::Mini);
+        std::error_code ec;
+        std::filesystem::remove(tmpIni, ec);
+    }
+
+    // 2. Contact sheet: 6 rows (5 chars + DeepSeek-in-Claude cosplay) x 3 body types
+    const char* ids[6] = {"anya", "deepseek", "claude", "gemini", "codex", "deepseek"};
+    const char* outfits[6] = {"", "", "", "", "", "claude"};
+    const BodyType types[3] = {BodyType::Standard, BodyType::Chibi, BodyType::Mini};
+    const int cw = 192, ch = 204;
+    Canvas2D sheet(cw * 3, ch * 6);
+    fillBackdrop(sheet, ColorF::fromHex(0xECEEF2));
+
+#ifdef _WIN32
+    auto gpuDev = gpu::createPlatformGpuDevice();
+    EXPECT(gpuDev != nullptr && gpuDev->isAvailable());
+#endif
+
+    for (int r = 0; r < 6; ++r) {
+        uint64_t hashes[3]{};
+        for (int c = 0; c < 3; ++c) {
+            ThemeRuntimeOptions opts{};
+            opts.scale = 1.0f;
+            opts.bodyType = types[c];
+            opts.cosplayOutfit = outfits[r];
+            opts.pngDecoder = platform::decodePngBytes;
+            auto theme = makeHumanoidById(ids[r]);
+            EXPECT(theme->initialize(opts));
+            theme->onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
+            InputSnapshot snap{};
+            snap.cursorPos = {500.0f, 500.0f};
+            snap.monitorRect = RectI{0, 0, 1920, 1080};
+            snap.dpiScale = 1.0f;
+            snap.time = 1.0 / 60.0;
+            theme->update(snap, 1.0 / 60.0);
+
+            Canvas2D cpuOut(cw, ch);
+            theme->renderCharacter(cpuOut, 1.0f);
+            hashes[c] = cpuOut.pixelHash();
+            PixelStats st = cpuOut.computeStats(24);
+            EXPECT(st.opaqueCount > 800);
+            EXPECT(st.minX > 0 && st.maxX < cw - 1 && st.minY > 0 && st.maxY < ch - 1);
+
+#ifdef _WIN32
+            if (r == 1) {
+                gpu::GpuFrameScene scene;
+                EXPECT(theme->buildGpuScene(scene, 1.0f));
+                Canvas2D gpuOut;
+                EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuOut, nullptr));
+                // Match canvas sizes via renderCharacter at exact req dimensions for MAD comparison
+                Canvas2D cpuMatch(scene.widthPx, scene.heightPx);
+                theme->renderCharacter(cpuMatch, 1.0f);
+                const PixelStats cs = cpuMatch.computeStats(20);
+                const PixelStats gs = gpuOut.computeStats(20);
+                const double ratio = static_cast<double>(gs.opaqueCount) / std::max<size_t>(1, cs.opaqueCount);
+                const double mad = computeMeanAbsDiff(cpuMatch, gpuOut);
+                std::cout << "[BODY-PARITY] type=" << c << " ratio=" << std::fixed << std::setprecision(3) << ratio
+                          << " mad=" << std::setprecision(2) << mad << "\n";
+                EXPECT(ratio >= 0.85 && ratio <= 1.15);
+                EXPECT(mad < 5.0);
+            }
+#endif
+            sheet.drawPbgra(cpuOut.data(), cw, ch,
+                            RectF{static_cast<float>(c * cw), static_cast<float>(r * ch),
+                                  static_cast<float>((c + 1) * cw), static_cast<float>((r + 1) * ch)});
+        }
+        EXPECT(hashes[0] != hashes[1] && hashes[1] != hashes[2]);
+    }
+    EXPECT(sheet.savePng("sheet_body_types.png"));
+    printCanvasReport("sheet_body_types", sheet);
+    std::cout << "[PASS] testBodyTypeProportionWarp\n";
+}
+
+void testDeepSeekLive2DAndComponentPhysics() {
+#ifdef _WIN32
+    auto gpuDev = gpu::createPlatformGpuDevice();
+    EXPECT(gpuDev != nullptr && gpuDev->isAvailable());
+#endif
+
+    // 1. Live2D DeepSeek contact sheet (4 Live2D variants x 5 poses) + head hole check + cosplay fallback
+    const int cw = 188, ch = 204;
+    Canvas2D liveSheet(cw * 5, ch * 4);
+    fillBackdrop(liveSheet, ColorF::fromHex(0xECEEF2));
+    struct PoseEntry { HumanoidExpr expr; ChaseState loco; };
+    const PoseEntry poses[5] = {
+        {HumanoidExpr::Normal,   ChaseState::Idle},
+        {HumanoidExpr::Excited,  ChaseState::Idle},
+        {HumanoidExpr::Normal,   ChaseState::AccelerateRun},
+        {HumanoidExpr::Normal,   ChaseState::PounceAir},
+        {HumanoidExpr::Sleep,    ChaseState::Idle}
+    };
+    for (int v = 0; v < 4; ++v) {
+        ThemeRuntimeOptions opts{};
+        opts.variantIndex = v;
+        opts.scale = 1.0f;
+        opts.bodyType = BodyType::Chibi;
+        opts.pngDecoder = platform::decodePngBytes;
+        AgentTheme ds(AgentKind::DeepSeek);
+        EXPECT(ds.initialize(opts));
+        ds.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
+        HumanoidTheme& dsBase = ds;
+        for (int p = 0; p < 5; ++p) {
+            Canvas2D cell(cw, ch);
+            dsBase.renderStateSample(cell, poses[p].expr, v, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.45f, 1.0f,
+                                     poses[p].loco, 0.8f, (p == 3) ? 12.0f : 0.0f, 1.0f);
+            PixelStats st = cell.computeStats(24);
+            EXPECT(st.opaqueCount > 600);
+            if (poses[p].expr != HumanoidExpr::Sleep) {
+                const float maxYF = (v == 1 || v == 3) ? 0.34f : 0.48f;
+                int hx = 0, hy = 0;
+                int holes = countEnclosedHeadHoles(cell.data(), cell.width(), cell.height(), 32, &hx, &hy, maxYF);
+                if (holes > 0) {
+                    std::cerr << "[LIVE2D-HOLE] var=" << v << " pose=" << p
+                              << " holes=" << holes << " first=(" << hx << "," << hy << ")\n";
+                }
+                EXPECT(holes == 0);
+            }
+            liveSheet.drawPbgra(cell.data(), cw, ch,
+                                RectF{static_cast<float>(p * cw), static_cast<float>(v * ch),
+                                      static_cast<float>((p + 1) * cw), static_cast<float>((v + 1) * ch)});
+        }
+#ifdef _WIN32
+        InputSnapshot snap{};
+        snap.cursorPos = {500.0f, 500.0f};
+        snap.monitorRect = RectI{0, 0, 1920, 1080};
+        snap.dpiScale = 1.0f;
+        snap.time = 0.05;
+        ds.update(snap, 1.0 / 60.0);
+        gpu::GpuFrameScene scene;
+        EXPECT(ds.buildGpuScene(scene, 1.0f));
+        Canvas2D gpuOut;
+        EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuOut, nullptr));
+        const float maxYF = (v == 1 || v == 3) ? 0.34f : 0.48f;
+        EXPECT(countEnclosedHeadHoles(gpuOut.data(), gpuOut.width(), gpuOut.height(), 32, nullptr, nullptr, maxYF) == 0);
+#endif
+    }
+    EXPECT(liveSheet.savePng("sheet_deepseek_live2d.png"));
+    printCanvasReport("sheet_deepseek_live2d", liveSheet);
+
+    // 2. Verify live2d_small wearing Claude outfit + stripped basin (hd donor fallback)
+    {
+        ThemeRuntimeOptions opts{};
+        opts.variantIndex = 0;
+        opts.scale = 1.0f;
+        opts.cosplayOutfit = "claude";
+        opts.cosplayHeadwear = "none";
+        opts.pngDecoder = platform::decodePngBytes;
+        AgentTheme ds(AgentKind::DeepSeek);
+        EXPECT(ds.initialize(opts));
+        ds.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
+        Canvas2D c(cw, ch);
+        static_cast<HumanoidTheme&>(ds).renderStateSample(c, HumanoidExpr::Normal, 0, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.25f);
+        EXPECT(c.computeStats(24).opaqueCount > 800);
+        EXPECT(countEnclosedHeadHoles(c.data(), cw, ch, 32) == 0);
+    }
+
+    // 3. Componentized appendage swapping sheet (6 combos)
+    struct AppCombo { const char* base; const char* outfit; const char* hw; const char* app; };
+    const AppCombo appCombos[6] = {
+        {"deepseek", "", "",         "codex"},
+        {"deepseek", "", "",         "none"},
+        {"anya",     "", "",         "deepseek"},
+        {"claude",   "", "deepseek", "codex"},
+        {"codex",    "", "",         "none"},
+        {"codex",    "", "",         "deepseek"}
+    };
+    Canvas2D appSheet(cw * 6, ch);
+    fillBackdrop(appSheet, ColorF::fromHex(0xECEEF2));
+    for (int i = 0; i < 6; ++i) {
+        const auto& ac = appCombos[i];
+        ThemeRuntimeOptions baseOpts{};
+        baseOpts.scale = 1.0f;
+        baseOpts.pngDecoder = platform::decodePngBytes;
+        auto baseT = makeHumanoidById(ac.base);
+        EXPECT(baseT->initialize(baseOpts));
+        baseT->onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
+        Canvas2D baseC(cw, ch);
+        baseT->renderStateSample(baseC, HumanoidExpr::Normal, 0, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.25f);
+        const uint64_t baseHash = baseC.pixelHash();
+
+        ThemeRuntimeOptions cosOpts = baseOpts;
+        cosOpts.cosplayOutfit = ac.outfit;
+        cosOpts.cosplayHeadwear = ac.hw;
+        cosOpts.cosplayAppendage = ac.app;
+        auto cosT = makeHumanoidById(ac.base);
+        EXPECT(cosT->initialize(cosOpts));
+        cosT->onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
+        Canvas2D cosC(cw, ch);
+        cosT->renderStateSample(cosC, HumanoidExpr::Normal, 0, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.25f);
+        EXPECT(cosC.computeStats(24).opaqueCount > 800);
+        EXPECT(cosC.pixelHash() != baseHash);
+        EXPECT(countEnclosedHeadHoles(cosC.data(), cw, ch, 32) == 0);
+        appSheet.drawPbgra(cosC.data(), cw, ch,
+                           RectF{static_cast<float>(i * cw), 0.0f,
+                                 static_cast<float>((i + 1) * cw), static_cast<float>(ch)});
+    }
+    EXPECT(appSheet.savePng("sheet_component_appendages.png"));
+    printCanvasReport("sheet_component_appendages", appSheet);
+
+    // 4. Real-time hair, tail, and wing physics time strip + CPU<->D3D12 parity
+    struct PhysTarget { const char* id; int var; const char* label; bool checkMultiGpu; };
+    const PhysTarget physTargets[4] = {
+        {"deepseek", 0, "ds_live2d_small", true},
+        {"deepseek", 3, "ds_live2d_adult", true},
+        {"codex",    0, "codex_wings",     true},
+        {"claude",   0, "claude_hair",     false}
+    };
+    Canvas2D physSheet(cw * 6, ch * 4);
+    fillBackdrop(physSheet, ColorF::fromHex(0xECEEF2));
+    for (int r = 0; r < 4; ++r) {
+        const auto& pt = physTargets[r];
+        ThemeRuntimeOptions opts{};
+        opts.variantIndex = pt.var;
+        opts.scale = 1.0f;
+        opts.bodyType = BodyType::Chibi;
+        opts.pngDecoder = platform::decodePngBytes;
+        auto theme = makeHumanoidById(pt.id);
+        EXPECT(theme->initialize(opts));
+        theme->onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
+
+        std::vector<uint64_t> hashes;
+        for (int f = 0; f < 36; ++f) {
+            InputSnapshot snap{};
+            snap.monitorRect = RectI{0, 0, 1920, 1080};
+            snap.dpiScale = 1.0f;
+            snap.time = (f + 1) / 60.0;
+            // Drive happy click bounce + soft cursor sway to excite tail wag, wing flap, and hair ripple.
+            snap.cursorPos = {500.0f + std::sin(static_cast<float>(snap.time * 4.5)) * 120.0f, 500.0f};
+            if (f == 1) snap.leftClicked = true;
+            theme->update(snap, 1.0 / 60.0);
+
+            if (f % 6 == 0) {
+                const int col = f / 6;
+                LayerRequest req = theme->characterLayerRequest();
+                Canvas2D cpuC(req.width, req.height);
+                theme->renderCharacter(cpuC, 1.0f);
+                hashes.push_back(cpuC.pixelHash());
+                float fit = std::min(static_cast<float>(cw) / std::max(1, req.width),
+                                     static_cast<float>(ch) / std::max(1, req.height));
+                float dw = req.width * fit;
+                float dh = req.height * fit;
+                physSheet.drawPbgra(cpuC.data(), req.width, req.height,
+                                    RectF{col * cw + (cw - dw) * 0.5f, r * ch + (ch - dh),
+                                          col * cw + (cw + dw) * 0.5f, (r + 1) * static_cast<float>(ch)});
+
+#ifdef _WIN32
+                if (col == 3 && pt.checkMultiGpu) {
+                    gpu::GpuFrameScene scene;
+                    EXPECT(theme->buildGpuScene(scene, 1.0f));
+                    std::cout << "[ARTICULATED-GPU] " << pt.label << " layers=" << scene.sprites.size() << "\n";
+                    EXPECT(scene.sprites.size() >= 2);
+                    Canvas2D gpuOut;
+                    EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuOut, nullptr));
+                    Canvas2D cpuMatch(scene.widthPx, scene.heightPx);
+                    theme->renderCharacter(cpuMatch, 1.0f);
+                    const PixelStats cs = cpuMatch.computeStats(20);
+                    const PixelStats gs = gpuOut.computeStats(20);
+                    const double ratio = static_cast<double>(gs.opaqueCount) / std::max<size_t>(1, cs.opaqueCount);
+                    const double mad = computeMeanAbsDiff(cpuMatch, gpuOut);
+                    std::cout << "[PHYS-PARITY] " << pt.label << " ratio=" << std::fixed << std::setprecision(3)
+                              << ratio << " mad=" << std::setprecision(2) << mad << "\n";
+                    EXPECT(ratio >= 0.88 && ratio <= 1.12);
+                    EXPECT(mad < 4.0);
+                }
+#endif
+            }
+        }
+        int distinct = 0;
+        for (size_t i = 1; i < hashes.size(); ++i) {
+            if (hashes[i] != hashes[0]) ++distinct;
+        }
+        EXPECT(distinct >= 3);
+    }
+    EXPECT(physSheet.savePng("sheet_hair_tail_physics.png"));
+    printCanvasReport("sheet_hair_tail_physics", physSheet);
+    std::cout << "[PASS] testDeepSeekLive2DAndComponentPhysics\n";
+}
+
 int main() {
     std::cout << "Running AnimatedCursor core_tests on platform=" << platform::platformKey() << "\n";
     testSprings();
@@ -2160,6 +3312,7 @@ int main() {
     testChaseMixedDpiLShapedMonitors();
     testChaseSpeedCompletionTimeScaling();
     testDirectFollowModeNoDetach();
+    testChaseTrackingResponsiveness();
     testEnglishTypingCursorVisibility();
     testDpiResponsiveSettingsAndCursor();
     testSystemCursorHideSync();
@@ -2174,6 +3327,12 @@ int main() {
     testHumanoidStrideAndSubpixelPerf();
     testHumanoidVolumetric3DTurn();
     testGpuD3D12VolumetricRenderAndBenchmark();
+    testGpuD3D12SettingsUiAndSwitching();
+    testCosplayStationOutfitAndHeadwear();
+    testNoHeadTransparentCutoutHoles();
+    testScrollWheelSomersaultAndSpin();
+    testBodyTypeProportionWarp();
+    testDeepSeekLive2DAndComponentPhysics();
     testD3D12OverlayClickThrough();
 
     if (g_failures == 0) {

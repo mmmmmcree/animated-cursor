@@ -20,6 +20,10 @@ struct FrameOutput {
 
 struct ControllerOptions {
     std::string themeOverride;
+    std::string outfitOverride;
+    std::string headwearOverride;
+    std::string appendageOverride;
+    int bodyTypeOverride = -1;
     int variantOverride = -1;
     float sizeOverride = -1.0f;
     int fpsOverride = -1;
@@ -40,11 +44,20 @@ public:
     void cycleVariant();
 
     void setVariant(int index);
+    void setCosplayOutfit(std::string outfitId);
+    void setCosplayHeadwear(std::string headwearId);
+    void setCosplayAppendage(std::string appendageId);
+    void setCosplay(std::string outfitId, std::string headwearId, std::string appendageId = "");
+    void resetCosplay();
+    void setBodyType(BodyType type);
     void setScale(float scale);
     void setChaseSpeed(float speed);
     void setFollowMode(FollowMode mode);
     void setGpuRendering(bool enabled);
     bool gpuRenderingPreferred() const { return config_.gpuRendering; }
+    void setGpuHardwareInfo(bool supported, std::string adapterName);
+    bool gpuHardwareSupported() const { return gpuHardwareSupported_; }
+    const std::string& gpuAdapterName() const { return gpuAdapterName_; }
     void setGpuBackendActive(bool active, std::string backendName);
     bool gpuBackendActive() const { return gpuBackendActive_; }
     const std::string& activeGpuBackendName() const { return gpuBackendName_; }
@@ -97,6 +110,8 @@ private:
     gpu::GpuFrameScene charGpuScene_;
     bool gpuBackendActive_ = false;
     std::string gpuBackendName_ = "CPU";
+    bool gpuHardwareSupported_ = true;
+    std::string gpuAdapterName_;
     HotReloadWatcher watcher_;
     int hotReloadCount_ = 0;
     double lastHotReloadTime_ = -1.0;

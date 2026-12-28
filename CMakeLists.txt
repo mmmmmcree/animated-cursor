@@ -7,7 +7,7 @@ elseif(APPLE)
     enable_language(OBJCXX)
 endif()
 
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -53,6 +53,8 @@ endif()
 add_library(cursor_themes STATIC
     src/themes/register_themes.cpp
     src/themes/humanoid/humanoid_sprite_pack.cpp
+    src/themes/humanoid/humanoid_cosplay.cpp
+    src/themes/humanoid/humanoid_layers.cpp
     src/themes/humanoid/humanoid_props.cpp
     src/themes/humanoid/humanoid_animator.cpp
     src/themes/humanoid/humanoid_theme.cpp
@@ -69,13 +71,17 @@ add_library(cursor_themes STATIC
 target_link_libraries(cursor_themes PUBLIC cursor_core)
 
 if(WIN32)
-    add_library(cursor_gpu STATIC src/gpu/d3d12/d3d12_backend.cpp)
+    add_library(cursor_gpu STATIC
+        src/gpu/d3d12/d3d12_device.cpp
+        src/gpu/d3d12/d3d12_overlay_surface.cpp
+        src/gpu/d3d12/d3d12_ui_surface.cpp
+    )
     target_compile_definitions(cursor_gpu PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(cursor_gpu PUBLIC cursor_core imgui_core user32 gdi32)
 elseif(APPLE)
     add_library(cursor_gpu STATIC src/gpu/metal/metal_backend.mm)
     set_source_files_properties(src/gpu/metal/metal_backend.mm PROPERTIES
-        COMPILE_OPTIONS "-fobjc-arc;-std=c++20"
+        COMPILE_OPTIONS "-fobjc-arc;-std=c++23"
     )
     target_link_libraries(cursor_gpu PUBLIC cursor_core imgui_core "-framework Metal" "-framework QuartzCore" "-framework AppKit")
 else()
@@ -106,7 +112,7 @@ elseif(APPLE)
         src/platform/macos/macos_platform.mm
     )
     set_source_files_properties(src/platform/macos/macos_platform.mm PROPERTIES
-        COMPILE_OPTIONS "-fobjc-arc;-std=c++20"
+        COMPILE_OPTIONS "-fobjc-arc;-std=c++23"
     )
     target_link_libraries(cursor_platform PUBLIC
         cursor_ui cursor_themes cursor_core cursor_gpu imgui_core
@@ -175,7 +181,7 @@ elseif(UNIX AND NOT APPLE)
     set(CPACK_DEBIAN_PACKAGE_MAINTAINER "AnimatedCursor Contributors")
     set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
     set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6, libx11-6, libxfixes3")
-    set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "Cross-platform lightweight C++20 animated cursor engine with anime themes")
+    set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "Cross-platform lightweight animated cursor companion with anime, agent, and cosplay themes")
 endif()
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 set(CPACK_PACKAGE_VENDOR "AnimatedCursor")

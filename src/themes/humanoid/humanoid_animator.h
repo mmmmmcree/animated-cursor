@@ -33,6 +33,15 @@ struct HumanoidAnimOutput {
     float headPitchRad = 0.0f;
     float bodyPitchRad = 0.0f;
     float depthScale = 1.0f;
+    float hairSwingRad = 0.0f;
+    float hairLoftScaleY = 1.0f;
+    float hairTipWaveDip = 0.0f;
+    float hairBreezePhase = 0.0f;
+    float tailWagRad = 0.0f;
+    float tailTipFlexDip = 0.0f;
+    float tailScaleMul = 1.0f;
+    float wingFlapRad = 0.0f;
+    float wingScaleX = 1.0f;
     bool settled = true;
     std::array<SpriteRowWarp, 32> rowWarps{};
     bool useRowWarp = false;
@@ -67,6 +76,11 @@ private:
     SecondOrderDynamics1D headYawDyn_{4.4f, 0.72f, 0.35f, 0.0f};
     SecondOrderDynamics1D headPitchDyn_{4.0f, 0.76f, 0.25f, 0.0f};
     SecondOrderDynamics1D bodyPitchDyn_{3.2f, 0.78f, 0.20f, 0.0f};
+    SecondOrderDynamics1D hairSwingDyn_{2.4f, 0.42f, 0.35f, 0.0f};
+    SecondOrderDynamics1D hairLoftDyn_{3.2f, 0.38f, 0.50f, 1.0f};
+    SecondOrderDynamics1D tailSwingDyn_{2.8f, 0.36f, 0.60f, 0.0f};
+    SecondOrderDynamics1D wingFlapDyn_{3.4f, 0.40f, 0.50f, 0.0f};
+    float prevHeadYawRad_ = 0.0f;
 
     HumanoidPose curPose_ = HumanoidPose::Idle;
     HumanoidPose prevPose_ = HumanoidPose::Idle;

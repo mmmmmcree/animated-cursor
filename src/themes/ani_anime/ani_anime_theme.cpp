@@ -159,7 +159,7 @@ void AniAnimeTheme::loadAllClips() {
 
 bool AniAnimeTheme::initialize(const ThemeRuntimeOptions& opts) {
     pngDecoder_ = opts.pngDecoder;
-    scale_ = clampf(opts.scale, 0.30f, 3.0f);
+    scale_ = clampf(opts.scale, 0.25f, 4.5f);
     chaseSpeed_ = clampf(opts.chaseSpeed, 0.40f, 2.50f);
     followMode_ = opts.followMode;
     offset_ = opts.offset;
@@ -181,7 +181,7 @@ void AniAnimeTheme::setVariant(int index) {
 }
 
 void AniAnimeTheme::setScale(float scale) {
-    scale_ = clampf(scale, 0.30f, 3.0f);
+    scale_ = clampf(scale, 0.25f, 4.5f);
     squashSpring_.impulse(2.0f);
 }
 
@@ -202,6 +202,7 @@ void AniAnimeTheme::onMonitorChanged(const RectI& area, float dpiScale, Vec2 cur
     if (isMonitorSwitch) return;
     Vec2 start = cursorPos + Vec2{42.0f * scale_ * dpiScale_, 54.0f * scale_ * dpiScale_};
     posSpring_.reset(start);
+    directOrbitInit_ = false;
     initializedPos_ = true;
 }
 
@@ -250,6 +251,31 @@ void AniAnimeTheme::update(const InputSnapshot& input, double dt) {
     Vec2 pos{};
     Vec2 vel{};
     if (followMode_ == FollowMode::Direct) {
+        if (!directOrbitInit_) {
+            directOrbitAngle_ = (length2(offset_) > 1.0f) ? std::atan2(offset_.y, offset_.x) : 0.78f;
+            directOrbitInit_ = true;
+        }
+        const float minX = monitorRect_.left + 48.0f * s;
+        const float maxX = monitorRect_.right - 48.0f * s;
+        const float minY = monitorRect_.top + 96.0f * s;
+        const float maxY = monitorRect_.bottom - 18.0f * s;
+        const float dragMul = input.dragging ? 0.78f : 1.0f;
+        const float rx = 52.0f * s * dragMul;
+        const float ry = 56.0f * s * dragMul;
+        if (length2(input.velocity) > 45.0f * dpiScale_) {
+            const float desiredAng = std::atan2(-input.velocity.y, -input.velocity.x);
+            const float dAng = angleWrap(desiredAng - directOrbitAngle_);
+            directOrbitAngle_ = angleWrap(directOrbitAngle_ + dAng * expSmoothing(10.0f, dt));
+        }
+        float ox = std::cos(directOrbitAngle_) * rx;
+        float oy = std::sin(directOrbitAngle_) * ry;
+        if (input.cursorPos.x + ox > maxX) ox = -std::abs(ox);
+        else if (input.cursorPos.x + ox < minX) ox = std::abs(ox);
+        if (input.cursorPos.y + oy > maxY) oy = -std::abs(oy);
+        else if (input.cursorPos.y + oy < minY) oy = std::abs(oy);
+        target.x = clampf(input.cursorPos.x + ox, minX, maxX);
+        target.y = clampf(input.cursorPos.y + oy, minY, maxY);
+
         posSpring_.reset(target);
         pos = target;
         vel = input.velocity;
@@ -294,13 +320,21 @@ void AniAnimeTheme::update(const InputSnapshot& input, double dt) {
         particles_.spawnShockLines({0.0f, -52.0f * scale_}, 38.0f * scale_, 5, ColorF::fromHex(0xFFD166));
     }
 
-    if (input.wheelDelta != 0) {
-        scrollSpinStart_ = input.time;
-        scrollSpinDuration_ = 0.52;
+    const float fdt = clampf(static_cast<float>(dt), 0.001f, 0.05f);
+    const int wy = input.effectiveWheelY();
+    const int wx = input.effectiveWheelX();
+    if (wy != 0) {
+        flip_.trigger(wy, 0.52f);
         happyUntil_ = std::max(happyUntil_, input.time + 0.65);
         squashSpring_.impulse(4.8f);
         particles_.spawnMiniPeanut({-12.0f * scale_, -52.0f * scale_}, {-55.0f * scale_, -120.0f * scale_}, 8.5f * scale_);
         particles_.spawnMiniPeanut({14.0f * scale_, -52.0f * scale_}, {60.0f * scale_, -105.0f * scale_}, 7.5f * scale_);
+    }
+    if (wx != 0) {
+        twirl_.trigger(wx, 0.48f);
+        happyUntil_ = std::max(happyUntil_, input.time + 0.60);
+        squashSpring_.impulse(3.2f);
+        particles_.burstSparkles({0.0f, -52.0f * scale_}, 5, 88.0f * scale_, 7.5f * scale_, ColorF::fromHex(0xFFD166));
     }
 
     if (input.leftClicked) {
@@ -320,12 +354,10 @@ void AniAnimeTheme::update(const InputSnapshot& input, double dt) {
         particles_.burstSparkles({22.0f * scale_, -62.0f * scale_}, 4, 65.0f * scale_, 7.0f * scale_, ColorF::fromHex(0x9BE7FF));
     }
 
-    if (input.time - scrollSpinStart_ < scrollSpinDuration_) {
-        float u = static_cast<float>((input.time - scrollSpinStart_) / scrollSpinDuration_);
-        spinAngle_ = smoothstep(0.0f, 1.0f, u) * kTau * facing_;
-    } else {
-        spinAngle_ = 0.0f;
+    if (flip_.step(fdt)) {
+        squashSpring_.impulse(-4.8f);
     }
+    twirl_.step(fdt);
 
     ExprState prevState = state_;
     if (input.dragging) state_ = ExprState::Peanut;
@@ -406,11 +438,11 @@ void AniAnimeTheme::update(const InputSnapshot& input, double dt) {
         if (elapsed > 0.95) {
             propActive_ = false;
         } else {
-            float fdt = clampf(static_cast<float>(dt), 0.0f, 0.1f);
-            propVel_.y += 680.0f * dpiScale_ * fdt;
-            propVel_ *= std::exp(-2.2f * fdt);
-            propPos_ += propVel_ * fdt;
-            propRot_ += propRotVel_ * fdt;
+            const float propDt = clampf(static_cast<float>(dt), 0.0f, 0.1f);
+            propVel_.y += 680.0f * dpiScale_ * propDt;
+            propVel_ *= std::exp(-2.2f * propDt);
+            propPos_ += propVel_ * propDt;
+            propRot_ += propRotVel_ * propDt;
             propAlpha_ = 1.0f - smoothstep(0.45f, 0.95f, static_cast<float>(elapsed));
         }
     }
@@ -419,7 +451,8 @@ void AniAnimeTheme::update(const InputSnapshot& input, double dt) {
 }
 
 double AniAnimeTheme::recommendedHz(int maxFps) const {
-    if (propActive_ || particles_.hasAlive() || currentSpeed_ > 35.0f * dpiScale_) {
+    if (propActive_ || particles_.hasAlive() || flip_.isActive() || twirl_.isActive() ||
+        currentSpeed_ > 35.0f * dpiScale_) {
         return static_cast<double>(maxFps);
     }
     if (state_ == ExprState::Sleep) return 18.0;
@@ -465,12 +498,17 @@ void AniAnimeTheme::drawSpriteOrFallback(
     float scaleX,
     float scaleY,
     float tiltRad,
-    float alpha) const {
+    float alpha,
+    float spinScaleX,
+    float spinScaleY) const {
     const float targetH = 82.0f * scale_;
     canvas.pushTransform();
     canvas.concatTransform(Mat2D::translate(pivotLocal.x, pivotLocal.y));
     canvas.concatTransform(Mat2D::translate(0.0f, -targetH * 0.45f));
     canvas.concatTransform(Mat2D::rotate(tiltRad));
+    if (spinScaleX != 1.0f || spinScaleY != 1.0f) {
+        canvas.concatTransform(Mat2D::scale(spinScaleX, spinScaleY));
+    }
     canvas.concatTransform(Mat2D::translate(0.0f, targetH * 0.45f));
     canvas.concatTransform(Mat2D::scale(scaleX, scaleY));
 
@@ -496,8 +534,34 @@ void AniAnimeTheme::renderCharacter(Canvas2D& canvas, float dpiScale) {
     const Vec2 pivot{side * 0.5f, side * 0.80f};
     const Vec2 curPos = posSpring_.position();
 
+    // Wheel 3D pitch flip & yaw turntable motion
+    const bool flipping = flip_.isActive();
+    const bool twirling = twirl_.isActive();
+    float spinScaleX = 1.0f;
+    float spinScaleY = 1.0f;
+    float wheelTilt = 0.0f;
+    float wheelHop = 0.0f;
+    if (flipping) {
+        const float cP = std::cos(flip_.angle);
+        const float sP = std::sin(flip_.angle);
+        const float pitchSy = ((cP >= 0.0f) ? 1.0f : -1.0f) * (0.24f + 0.76f * std::abs(cP));
+        const float depthMul = 1.0f + 0.14f * sP;
+        spinScaleX *= depthMul;
+        spinScaleY *= pitchSy * depthMul;
+        wheelTilt += 0.18f * sP;
+        wheelHop = std::max(wheelHop, 24.0f * scale_ * flip_.hopArc());
+    }
+    if (twirling) {
+        const float cY = std::cos(twirl_.angle);
+        const float sY = std::sin(twirl_.angle);
+        const float yawSx = ((cY >= 0.0f) ? 1.0f : -1.0f) * (0.24f + 0.76f * std::abs(cY));
+        spinScaleX *= yawSx;
+        wheelTilt += twirl_.dir * 0.12f * sY;
+        wheelHop = std::max(wheelHop, 10.0f * scale_ * twirl_.hopArc());
+    }
+
     // Soft anime ground shadow
-    float lift = clampf(-hopOffset_ / (18.0f * scale_ + 1.0f), 0.0f, 0.5f);
+    float lift = clampf((-hopOffset_ + wheelHop) / (24.0f * scale_ + 1.0f), 0.0f, 0.5f);
     canvas.fillEllipse(
         {pivot.x, pivot.y + 2.0f * scale_},
         28.0f * scale_ * (1.0f - lift * 0.35f),
@@ -520,10 +584,10 @@ void AniAnimeTheme::renderCharacter(Canvas2D& canvas, float dpiScale) {
 
     float sy = squashSpring_.value;
     float sx = (sy > 0.25f) ? (1.0f / std::sqrt(sy)) : 1.0f;
-    Vec2 charPivot{pivot.x + shiverOffset_, pivot.y + hopOffset_ + breathOffset_};
+    Vec2 charPivot{pivot.x + shiverOffset_, pivot.y + hopOffset_ + breathOffset_ - wheelHop};
 
     drawSpriteOrFallback(canvas, activeClip, activeFrame,
-        charPivot, sx * flipScaleX_, sy, tiltSpring_.value + spinAngle_, 1.0f);
+        charPivot, sx * flipScaleX_, sy, tiltSpring_.value + wheelTilt, 1.0f, spinScaleX, spinScaleY);
 
     if (state_ == ExprState::Shock && lastTime_ < dizzyUntil_) {
         for (int i = 0; i < 3; ++i) {

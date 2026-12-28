@@ -174,7 +174,25 @@ void ImguiSwRenderer::registerPreviewTexture(ImTextureID id, const Canvas2D* can
 void ImguiSwRenderer::syncTextures(ImDrawData* drawData) {
     if (!drawData || !drawData->Textures) return;
     for (ImTextureData* tex : *drawData->Textures) {
-        if (tex->Status == ImTextureStatus_OK || tex->Status == ImTextureStatus_Destroyed) continue;
+        if (tex->Status == ImTextureStatus_Destroyed) continue;
+        if (tex->Status == ImTextureStatus_OK) {
+            ImTextureID curId = tex->GetTexID();
+            if (curId != ImTextureID_Invalid && textures_.find(curId) != textures_.end()) {
+                continue;
+            }
+            if (!tex->Pixels || tex->Width <= 0 || tex->Height <= 0) continue;
+            // Defensively re-register missing texture after backend switch (e.g. D3D12 -> CPU fallback).
+            TexView tv{};
+            tv.width = tex->Width;
+            tv.height = tex->Height;
+            tv.pixels = tex->Pixels;
+            tv.isPremultipliedBgra = false;
+            tv.isAlpha8 = (tex->Format == ImTextureFormat_Alpha8);
+            ImTextureID swId = static_cast<ImTextureID>(1000u + static_cast<uint64_t>(tex->UniqueID));
+            tex->SetTexID(swId);
+            textures_[swId] = tv;
+            continue;
+        }
         if (tex->Status == ImTextureStatus_WantCreate || tex->Status == ImTextureStatus_WantUpdates) {
             ImTextureID id = tex->GetTexID();
             if (id == ImTextureID_Invalid) {

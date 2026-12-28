@@ -238,7 +238,7 @@ Vec2 ChaseController::applyCurlBarrier(Vec2 vCmd, Vec2 curVel, Vec2 pos, Vec2 go
     if (wProx > 0.05f) {
         if (!orbitLatched_) {
             float cross = q.x * seg.y - q.y * seg.x;
-            if (std::abs(cross) > 0.08f) {
+            if (std::abs(cross) > 0.22f) {
                 avoidSide_ = (cross >= 0.0f) ? 1.0f : -1.0f;
             } else {
                 Vec2 tangPos{-n.y, n.x};
@@ -255,7 +255,7 @@ Vec2 ChaseController::applyCurlBarrier(Vec2 vCmd, Vec2 curVel, Vec2 pos, Vec2 go
         orbitLatched_ = false;
         if (obsW > 0.05f && segLen > 0.1f) {
             float cross = q.x * seg.y - q.y * seg.x;
-            if (std::abs(cross) > 0.08f) {
+            if (std::abs(cross) > 0.22f) {
                 avoidSide_ = (cross >= 0.0f) ? 1.0f : -1.0f;
             } else {
                 Vec2 tangPos{-n.y, n.x};
@@ -380,6 +380,19 @@ void ChaseController::reset(Vec2 cursorPos, const RectI& monitorRect, float scal
     orbitLatched_ = false;
     prevRho_ = normalizedFocusDist(pos_, cursorPos, s);
 
+    const float rx = std::max(1.0f, profile_.focusAvoidRadiusX * s);
+    const float ry = std::max(1.0f, profile_.focusAvoidRadiusY * s);
+    const Vec2 rel{(pos_.x - cursorPos.x) / rx,
+                   (pos_.y + profile_.bodyCenterOffsetY * s - cursorPos.y) / ry};
+    directTheta_ = std::atan2(rel.y, rel.x);
+    directRho_ = std::max(1.14f, length2(rel));
+    directThetaVel_ = 0.0f;
+    directRhoVel_ = 0.0f;
+    directAvoidSide_ = 1.0f;
+    directOrbitLatched_ = false;
+    directTrailActive_ = false;
+    wasDirectFollow_ = false;
+
     pounceStart_ = pos_;
     pounceStartVel_ = {};
     pounceEnd_ = pos_;
@@ -426,6 +439,281 @@ void ChaseController::onScaleChanged(float oldScale, float newScale, float dpiSc
     (void)dpiScale;
 }
 
+ChaseOutput ChaseController::stepDirectFollow(const ChaseInput& in, const DirectFollowParams& params) {
+    // Cursor-relative elliptical polar direct-follow: stays attached through flicks/locks/DPI jumps
+    // while orbiting smoothly around the cursor focus ellipse to trail motion direction.
+    crossingMonitor_ = false;
+    airHeight_ = 0.0f;
+    pounceUsedInChase_ = false;
+    orbitLatched_ = false;
+    pounceArcOffset_ = {};
+    runTimer_ = 0.0f;
+    runDistAccum_ = 0.0f;
+    tripPeakDist_ = 0.0f;
+    pounceCooldownTimer_ = std::max(0.0f, pounceCooldownTimer_ - params.dt);
+    facingFlipCooldown_ = std::max(0.0f, facingFlipCooldown_ - params.dt);
+
+    const float rx = std::max(1.0f, profile_.focusAvoidRadiusX * params.sCur);
+    const float ry = std::max(1.0f, profile_.focusAvoidRadiusY * params.sCur);
+    auto polarToFoot = [&](float theta, float rho) -> Vec2 {
+        return {
+            in.cursorPos.x + rx * rho * std::cos(theta),
+            in.cursorPos.y + ry * rho * std::sin(theta) - profile_.bodyCenterOffsetY * params.sCur
+        };
+    };
+
+    // Update border hysteresis once, then read unsmoothed flipped rest target so quadrant flips orbit cleanly.
+    (void)computeRestTarget(in, params.sCur, params.dt, true);
+    const Vec2 rawRest = computeRestTarget(in, params.sCur, params.dt, false);
+    const Vec2 restRel{(rawRest.x - in.cursorPos.x) / rx,
+                       (rawRest.y + profile_.bodyCenterOffsetY * params.sCur - in.cursorPos.y) / ry};
+    const float restRho = std::max(1.14f * params.focusScale, length2(restRel));
+    const float restTheta = std::atan2(restRel.y, restRel.x);
+
+    if (!wasDirectFollow_) {
+        const Vec2 curRel{(pos_.x - in.cursorPos.x) / rx,
+                          (pos_.y + profile_.bodyCenterOffsetY * params.sCur - in.cursorPos.y) / ry};
+        const float curRho = length2(curRel);
+        if (curRho > 2.5f * params.focusScale || curRho < 0.05f ||
+            length2(pos_ - rawRest) < 1.0f * params.sCur) {
+            directTheta_ = restTheta;
+            directRho_ = restRho;
+        } else {
+            directTheta_ = std::atan2(curRel.y, curRel.x);
+            directRho_ = std::max(1.06f * params.focusScale, curRho);
+        }
+        directThetaVel_ = 0.0f;
+        directRhoVel_ = 0.0f;
+        directAvoidSide_ = 1.0f;
+        directOrbitLatched_ = false;
+        directTrailActive_ = false;
+        wasDirectFollow_ = true;
+    }
+
+    // Directional trailing angle opposite cursor motion (react immediately on crisp single-frame flicks).
+    const bool crispFlick = length2(in.cursorDelta) > 25.0f * params.safeDpi;
+    const float cvSpeed = length2(cursorVelSmooth_);
+    const float gateLo = in.dragging ? (32.0f * params.safeDpi) : (55.0f * params.safeDpi);
+    const float gateHi = in.dragging ? (105.0f * params.safeDpi) : (145.0f * params.safeDpi);
+    const float trailVelGate = smoothstep(gateLo, gateHi, cvSpeed);
+    if (crispFlick) {
+        trailAngle_ = std::atan2(-in.cursorDelta.y / ry, -in.cursorDelta.x / rx);
+    } else if (trailVelGate > 1e-3f) {
+        const float desiredTrail = std::atan2(-cursorVelSmooth_.y / ry, -cursorVelSmooth_.x / rx);
+        trailAngle_ = angleWrap(trailAngle_ + angleWrap(desiredTrail - trailAngle_) *
+                                            expSmoothing(26.0f * trailVelGate, params.dt));
+    }
+
+    const float trailRho = params.customOffset
+        ? clampf(restRho * (in.dragging ? 0.78f : 0.88f), 1.16f * params.focusScale, restRho)
+        : std::max(1.16f * params.focusScale,
+                   (profile_.chaseTrailDist * (in.dragging ? 0.80f : 1.0f) * params.sCur) / std::min(rx, ry));
+
+    const float directRestSettle = clampf(profile_.restSettleSec * 1.15f, 0.16f, 0.24f);
+    if (in.dragging || crispFlick || cvSpeed > 125.0f * params.safeDpi) {
+        directTrailActive_ = true;
+    } else if (cursorStillTimer_ >= directRestSettle && cvSpeed < 60.0f * params.safeDpi) {
+        directTrailActive_ = false;
+    }
+    const float wantHome = directTrailActive_ ? 0.0f : 1.0f;
+    homeBlend_ = lerpf(homeBlend_, wantHome, expSmoothing(wantHome < homeBlend_ ? 18.0f : 14.0f, params.dt));
+
+    float goalTheta = directTrailActive_ ? trailAngle_ : restTheta;
+    float goalRho = directTrailActive_ ? trailRho : restRho;
+    const Vec2 goalTarget = directTrailActive_
+        ? pushOutsideFocusZone(polarToFoot(goalTheta, goalRho), in.cursorPos, in.monitorRect,
+                               params.sCur, params.focusScale, std::cos(goalTheta) >= 0.0f ? 1.0f : -1.0f)
+        : rawRest;
+    if (directTrailActive_) {
+        const Vec2 goalRel{(goalTarget.x - in.cursorPos.x) / rx,
+                           (goalTarget.y + profile_.bodyCenterOffsetY * params.sCur - in.cursorPos.y) / ry};
+        goalRho = std::max(1.14f * params.focusScale, length2(goalRel));
+        goalTheta = std::atan2(goalRel.y, goalRel.x);
+    }
+
+    // Monitor-aware detour side selection and latching around the cursor focus ellipse.
+    const float rawDiff = angleWrap(goalTheta - directTheta_);
+    auto arcInsideMonitor = [&](float delta) -> bool {
+        const float midRho = 0.5f * (directRho_ + goalRho);
+        constexpr float kSamples[3] = {0.33f, 0.50f, 0.67f};
+        for (float u : kSamples) {
+            if (!isInsideMonitor(polarToFoot(directTheta_ + delta * u, midRho), in.monitorRect, params.sCur)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    auto directedDelta = [&](float side) -> float {
+        if (side > 0.0f) return (rawDiff < 0.0f) ? (rawDiff + kTau) : rawDiff;
+        return (rawDiff > 0.0f) ? (rawDiff - kTau) : rawDiff;
+    };
+
+    if (directOrbitLatched_ && std::abs(rawDiff) < 2.00f &&
+        (std::abs(rawDiff) < 0.25f || arcInsideMonitor(rawDiff))) {
+        directOrbitLatched_ = false;
+    }
+    if (!directOrbitLatched_ &&
+        (std::abs(rawDiff) > 2.55f || (std::abs(rawDiff) >= 0.25f && !arcInsideMonitor(rawDiff)))) {
+        // Near-180 reversals prefer the lower arc underneath the cursor (+Y is downward).
+        float side = (std::abs(rawDiff) >= 2.90f)
+            ? ((std::sin(directTheta_ + kPi * 0.5f) >= 0.0f) ? 1.0f : -1.0f)
+            : ((rawDiff >= 0.0f) ? 1.0f : -1.0f);
+        if (!arcInsideMonitor(directedDelta(side)) && arcInsideMonitor(directedDelta(-side))) {
+            side = -side;
+        }
+        directAvoidSide_ = side;
+        directOrbitLatched_ = true;
+    }
+    const float dTheta = directOrbitLatched_ ? directedDelta(directAvoidSide_) : rawDiff;
+
+    const float wTheta = directTrailActive_ ? 18.0f : 20.0f;
+    const float eT = std::exp(-wTheta * params.dt);
+    const float thetaErr = -dTheta;
+    const float c2T = directThetaVel_ + wTheta * thetaErr;
+    directTheta_ = angleWrap((directTheta_ + dTheta) + eT * (thetaErr + c2T * params.dt));
+    directThetaVel_ = clampf(eT * (directThetaVel_ - wTheta * c2T * params.dt), -24.0f, 24.0f);
+
+    const float detourExtraRho = 0.06f * params.focusScale * smoothstep(0.45f, 2.2f, std::abs(dTheta));
+    const float targetRho = std::max(1.14f * params.focusScale, goalRho + detourExtraRho);
+    exactCriticallyDampedScalar(directRho_, directRhoVel_, targetRho, 20.0f, params.dt);
+    directRho_ = std::max(1.06f * params.focusScale, directRho_);
+
+    Vec2 posCandidate = clampToMonitor(polarToFoot(directTheta_, directRho_), in.monitorRect, params.sCur);
+    if (normalizedFocusDist(posCandidate, in.cursorPos, params.sCur) < 0.98f * params.focusScale) {
+        posCandidate = pushOutsideFocusZone(posCandidate, in.cursorPos, in.monitorRect, params.sCur,
+                                            params.focusScale, std::cos(directTheta_) >= 0.0f ? 1.0f : -1.0f);
+    }
+    pos_ = posCandidate;
+    prevRho_ = normalizedFocusDist(pos_, in.cursorPos, params.sCur);
+
+    const float runMax = profile_.runSpeed * params.sEff;
+    const float walkMax = profile_.walkSpeed * params.sEff;
+    const float cosT = std::cos(directTheta_);
+    const float sinT = std::sin(directTheta_);
+    Vec2 vDetour{
+        rx * (directRhoVel_ * cosT - directRho_ * directThetaVel_ * sinT),
+        ry * (directRhoVel_ * sinT + directRho_ * directThetaVel_ * cosT)
+    };
+    vDetour = clampLen(vDetour, runMax * 0.95f);
+    const float detourSpeed = length2(vDetour);
+    const Vec2 vCursor = params.cursorMoving ? clampLen(cursorVelSmooth_, runMax * 1.45f) : Vec2{};
+    const Vec2 targetVel = clampLen(vCursor + vDetour, runMax * 1.45f);
+    const Vec2 prevVel = vel_;
+    const bool motionActive = params.cursorMoving || detourSpeed > 30.0f * params.sEff;
+    vel_ = lerp2(vel_, targetVel, expSmoothing(motionActive ? 22.0f : 18.0f, params.dt));
+    accel_ = clampLen((vel_ - prevVel) / params.dt, 18000.0f * params.sEff);
+
+    const float curSpeed = length2(vel_);
+    ChaseState nextState = ChaseState::Idle;
+    if (params.cursorMoving || curSpeed >= 35.0f * params.safeDpi || detourSpeed > 30.0f * params.sEff) {
+        if (curSpeed > walkMax * 1.35f) nextState = ChaseState::AccelerateRun;
+        else if (curSpeed > 42.0f * params.safeDpi) nextState = ChaseState::Walk;
+    }
+    if (nextState != state_) {
+        state_ = nextState;
+        stateTime_ = 0.0f;
+    } else {
+        stateTime_ += params.dt;
+    }
+
+    float targetGait = 0.0f;
+    if (state_ == ChaseState::AccelerateRun) targetGait = clampf(curSpeed / std::max(1.0f, walkMax * 1.6f), 0.55f, 1.0f);
+    else if (state_ == ChaseState::Walk) targetGait = clampf(curSpeed / std::max(1.0f, walkMax), 0.20f, 0.58f);
+    exactCriticallyDampedScalar(gaitWeight_, gaitVel_, targetGait, 15.0f, params.dt);
+    gaitWeight_ = clampf(gaitWeight_, 0.0f, 1.0f);
+
+    if (state_ == ChaseState::Walk || state_ == ChaseState::AccelerateRun || gaitWeight_ > 0.14f) {
+        float strideHz = clampf(curSpeed / std::max(24.0f, profile_.strideLength * params.sEff),
+                                profile_.minStrideHz, profile_.maxStrideHz);
+        if (curSpeed < 30.0f * params.sEff) strideHz *= (curSpeed / (30.0f * params.sEff));
+        stridePhase_ = std::fmod(stridePhase_ + strideHz * kTau * params.dt, kTau * 100.0f);
+    }
+
+    const bool nearRest = !directTrailActive_ &&
+                          std::abs(angleWrap(directTheta_ - restTheta)) < 0.25f &&
+                          std::abs(directRho_ - restRho) < 0.22f;
+    const bool atHome = (state_ == ChaseState::Idle && nearRest);
+
+    if (curSpeed > 32.0f * params.sEff) {
+        const float desiredYaw = std::atan2(vel_.x, vel_.y / kRigSE);
+        steerYawExact(desiredYaw, profile_.omegaYaw * 1.15f, params.dt);
+    } else if (state_ == ChaseState::Idle && atHome) {
+        steerYawExact(profile_.restYaw3D, 8.5f, params.dt);
+    } else {
+        yawVel3D_ *= std::exp(-12.0f * params.dt);
+    }
+
+    float desiredFacingX = facingX_;
+    if (std::abs(vel_.x) > 35.0f * params.sEff) {
+        desiredFacingX = (vel_.x >= 0.0f) ? 1.0f : -1.0f;
+    } else if (state_ == ChaseState::Idle && atHome) {
+        desiredFacingX = clampf((in.cursorPos.x - pos_.x) / (80.0f * params.sCur), -0.6f, 0.6f);
+    }
+    facingX_ = lerpf(facingX_, desiredFacingX, expSmoothing(14.0f, params.dt));
+
+    const float flipDb = profile_.facingFlipDeadband * params.sEff;
+    if (facingFlipCooldown_ <= 0.0f &&
+        std::abs(vel_.x) > flipDb &&
+        std::abs(vel_.x) > 0.35f * std::abs(vel_.y)) {
+        const int wantDir = (vel_.x >= 0.0f) ? 1 : -1;
+        if (wantDir != facingDirTarget_) {
+            facingDirTarget_ = wantDir;
+            facingFlipCooldown_ = 0.10f;
+        }
+    } else if (state_ == ChaseState::Idle && atHome && facingFlipCooldown_ <= 0.0f) {
+        const float dxCur = in.cursorPos.x - pos_.x;
+        if (std::abs(dxCur) > 36.0f * params.sCur) {
+            const int wantDir = (dxCur >= 0.0f) ? 1 : -1;
+            if (wantDir != facingDirTarget_) {
+                facingDirTarget_ = wantDir;
+                facingFlipCooldown_ = 0.18f;
+            }
+        }
+    }
+    exactCriticallyDampedScalar(facingDirSmooth_, facingDirVel_, static_cast<float>(facingDirTarget_), 22.0f, params.dt);
+    facingDirSmooth_ = clampf(facingDirSmooth_, -1.0f, 1.0f);
+
+    const float desiredLean = clampf(vel_.x / std::max(1.0f, runMax), -1.0f, 1.0f) * 0.24f;
+    bodyLean_ = lerpf(bodyLean_, desiredLean, expSmoothing(14.0f, params.dt));
+
+    const float speedNorm = clampf(curSpeed / std::max(1.0f, runMax), 0.0f, 1.8f);
+    const float strideBounce = 0.5f * (1.0f - std::cos(stridePhase_)) * gaitWeight_;
+    const bool settled = atHome &&
+                         curSpeed < 3.0f * params.sEff &&
+                         gaitWeight_ < 0.015f &&
+                         std::abs(directThetaVel_) < 0.08f &&
+                         std::abs(facingDirSmooth_ - static_cast<float>(facingDirTarget_)) < 0.02f;
+
+    out_ = {};
+    out_.state = state_;
+    out_.position = pos_;
+    out_.velocity = vel_;
+    out_.acceleration = accel_;
+    out_.speed = curSpeed;
+    out_.speedNorm = speedNorm;
+    out_.airHeight = 0.0f;
+    out_.stateTime = stateTime_;
+    out_.stateProgress = 0.0f;
+    out_.stridePhase = stridePhase_;
+    out_.strideBounce = strideBounce;
+    out_.gaitWeight = gaitWeight_;
+    out_.facingYaw3D = facingYaw3D_;
+    out_.yawVel3D = yawVel3D_;
+    out_.facingX = facingX_;
+    out_.facingDirSmooth = facingDirSmooth_;
+    out_.bodyLean = bodyLean_;
+    out_.squashY = 1.0f;
+    out_.shadowScale = 1.0f;
+    out_.shadowAlpha = 1.0f;
+    out_.homeBlend = homeBlend_;
+    out_.subpixelOffset = {pos_.x - std::floor(pos_.x), pos_.y - std::floor(pos_.y)};
+    out_.atHome = atHome;
+    out_.settled = settled;
+    out_.desiredTarget = goalTarget;
+    out_.moveDir = lastMoveDir_;
+    return out_;
+}
+
 ChaseOutput ChaseController::step(const ChaseInput& in, float dtRaw) {
     float dt = clampf(dtRaw, 0.001f, 0.05f);
     float safeDpi = std::max(0.5f, in.dpiScale);
@@ -458,13 +746,15 @@ ChaseOutput ChaseController::step(const ChaseInput& in, float dtRaw) {
     dpiScaleSmooth_ = lerpf(dpiScaleSmooth_, safeDpi, expSmoothing(1.0f / std::max(0.02f, profile_.dpiSmoothTau), dt));
     const float sCur = std::max(0.25f, in.scale * safeDpi);
     const float sEff = std::max(0.25f, in.scale * dpiScaleSmooth_);
+    const float sResp = safeDpi * clampf(in.scale, 0.75f, 1.15f);
 
     if (crossingMonitor_ && isInsideMonitor(pos_, in.monitorRect, sCur)) {
         crossingMonitor_ = false;
     }
 
-    // One-Euro dt-invariant cursor velocity filter.
-    Vec2 vRaw = clampLen(in.cursorDelta / dt, 4800.0f * safeDpi);
+    // One-Euro dt-invariant cursor velocity filter (suppress synthetic single-frame teleport spikes).
+    const bool isTeleportDelta = (length2(in.cursorDelta) > 220.0f * safeDpi);
+    Vec2 vRaw = isTeleportDelta ? Vec2{} : clampLen(in.cursorDelta / dt, 4800.0f * safeDpi);
     Vec2 dvRaw = (vRaw - prevCursorVelRaw_) / dt;
     prevCursorVelRaw_ = vRaw;
     cursorVelDeriv_ = lerp2(cursorVelDeriv_, dvRaw, oneEuroAlpha(8.0f, dt));
@@ -472,9 +762,9 @@ ChaseOutput ChaseController::step(const ChaseInput& in, float dtRaw) {
     cursorVelSmooth_ = lerp2(cursorVelSmooth_, vRaw, oneEuroAlpha(cutoff, dt));
 
     bool cursorMoving = in.dragging ||
-                        length2(cursorVelSmooth_) > 48.0f * safeDpi ||
-                        in.cursorSpeed > 55.0f * safeDpi ||
-                        length2(in.cursorPos - stillAnchor_) > 4.5f * safeDpi;
+                        length2(cursorVelSmooth_) > 32.0f * safeDpi ||
+                        in.cursorSpeed > 40.0f * safeDpi ||
+                        length2(in.cursorPos - stillAnchor_) > 3.0f * safeDpi;
     if (cursorMoving) {
         cursorStillTimer_ = 0.0f;
         stillAnchor_ = in.cursorPos;
@@ -495,132 +785,19 @@ ChaseOutput ChaseController::step(const ChaseInput& in, float dtRaw) {
     bool customOffset = (std::abs(in.userOffset.x) >= 0.5f || std::abs(in.userOffset.y) >= 0.5f);
     float focusScale = customOffset ? 0.60f : 1.0f;
 
-    Vec2 restTarget = computeRestTarget(in, sCur, dt, true);
     if (in.directFollow) {
-        // 1:1 Direct-Follow mode: zero detachment even during fast flicks, locks, or monitor switches.
-        crossingMonitor_ = false;
-        pos_ = restTarget;
-        homeBlend_ = 1.0f;
-        airHeight_ = 0.0f;
-        pounceUsedInChase_ = false;
-        orbitLatched_ = false;
-        pounceArcOffset_ = {};
-        runTimer_ = 0.0f;
-        runDistAccum_ = 0.0f;
-        tripPeakDist_ = 0.0f;
-        prevRho_ = normalizedFocusDist(pos_, in.cursorPos, sCur);
-        pounceCooldownTimer_ = std::max(0.0f, pounceCooldownTimer_ - dt);
-        facingFlipCooldown_ = std::max(0.0f, facingFlipCooldown_ - dt);
-
-        const float runMax = profile_.runSpeed * sEff;
-        const float walkMax = profile_.walkSpeed * sEff;
-        Vec2 targetVel = cursorMoving ? clampLen(cursorVelSmooth_, runMax * 1.45f) : Vec2{};
-        Vec2 prevVel = vel_;
-        vel_ = lerp2(vel_, targetVel, expSmoothing(cursorMoving ? 24.0f : 18.0f, dt));
-        accel_ = clampLen((vel_ - prevVel) / dt, 18000.0f * sEff);
-
-        float curSpeed = length2(vel_);
-        ChaseState nextState = ChaseState::Idle;
-        if (cursorMoving || curSpeed >= 35.0f * safeDpi) {
-            if (curSpeed > walkMax * 1.35f) nextState = ChaseState::AccelerateRun;
-            else if (curSpeed > 42.0f * safeDpi) nextState = ChaseState::Walk;
-        }
-        if (nextState != state_) {
-            state_ = nextState;
-            stateTime_ = 0.0f;
-        } else {
-            stateTime_ += dt;
-        }
-
-        float targetGait = 0.0f;
-        if (state_ == ChaseState::AccelerateRun) targetGait = clampf(curSpeed / std::max(1.0f, walkMax * 1.6f), 0.55f, 1.0f);
-        else if (state_ == ChaseState::Walk) targetGait = clampf(curSpeed / std::max(1.0f, walkMax), 0.20f, 0.58f);
-        exactCriticallyDampedScalar(gaitWeight_, gaitVel_, targetGait, 15.0f, dt);
-        gaitWeight_ = clampf(gaitWeight_, 0.0f, 1.0f);
-
-        if (state_ == ChaseState::Walk || state_ == ChaseState::AccelerateRun || gaitWeight_ > 0.14f) {
-            float strideHz = clampf(curSpeed / std::max(24.0f, profile_.strideLength * sEff),
-                                    profile_.minStrideHz, profile_.maxStrideHz);
-            if (curSpeed < 30.0f * sEff) strideHz *= (curSpeed / (30.0f * sEff));
-            stridePhase_ = std::fmod(stridePhase_ + strideHz * kTau * dt, kTau * 100.0f);
-        }
-
-        if (curSpeed > 32.0f * sEff) {
-            float desiredYaw = std::atan2(vel_.x, vel_.y / kRigSE);
-            steerYawExact(desiredYaw, profile_.omegaYaw * 1.15f, dt);
-        } else {
-            steerYawExact(profile_.restYaw3D, 8.5f, dt);
-        }
-
-        float desiredFacingX = facingX_;
-        if (std::abs(vel_.x) > 35.0f * sEff) {
-            desiredFacingX = (vel_.x >= 0.0f) ? 1.0f : -1.0f;
-        } else if (state_ == ChaseState::Idle) {
-            desiredFacingX = clampf((in.cursorPos.x - pos_.x) / (80.0f * sCur), -0.6f, 0.6f);
-        }
-        facingX_ = lerpf(facingX_, desiredFacingX, expSmoothing(14.0f, dt));
-
-        float flipDb = profile_.facingFlipDeadband * sEff;
-        if (facingFlipCooldown_ <= 0.0f &&
-            std::abs(vel_.x) > flipDb &&
-            std::abs(vel_.x) > 0.35f * std::abs(vel_.y)) {
-            int wantDir = (vel_.x >= 0.0f) ? 1 : -1;
-            if (wantDir != facingDirTarget_) {
-                facingDirTarget_ = wantDir;
-                facingFlipCooldown_ = 0.10f;
-            }
-        } else if (state_ == ChaseState::Idle && facingFlipCooldown_ <= 0.0f) {
-            float dxCur = in.cursorPos.x - pos_.x;
-            if (std::abs(dxCur) > 36.0f * sCur) {
-                int wantDir = (dxCur >= 0.0f) ? 1 : -1;
-                if (wantDir != facingDirTarget_) {
-                    facingDirTarget_ = wantDir;
-                    facingFlipCooldown_ = 0.18f;
-                }
-            }
-        }
-        exactCriticallyDampedScalar(facingDirSmooth_, facingDirVel_, static_cast<float>(facingDirTarget_), 16.0f, dt);
-        facingDirSmooth_ = clampf(facingDirSmooth_, -1.0f, 1.0f);
-
-        float desiredLean = clampf(vel_.x / std::max(1.0f, runMax), -1.0f, 1.0f) * 0.24f;
-        bodyLean_ = lerpf(bodyLean_, desiredLean, expSmoothing(14.0f, dt));
-
-        float speedNorm = clampf(curSpeed / std::max(1.0f, runMax), 0.0f, 1.8f);
-        float strideBounce = 0.5f * (1.0f - std::cos(stridePhase_)) * gaitWeight_;
-        bool settled = (state_ == ChaseState::Idle &&
-                        curSpeed < 3.0f * sEff &&
-                        gaitWeight_ < 0.015f &&
-                        std::abs(facingDirSmooth_ - static_cast<float>(facingDirTarget_)) < 0.02f);
-
-        out_ = {};
-        out_.state = state_;
-        out_.position = pos_;
-        out_.velocity = vel_;
-        out_.acceleration = accel_;
-        out_.speed = curSpeed;
-        out_.speedNorm = speedNorm;
-        out_.airHeight = 0.0f;
-        out_.stateTime = stateTime_;
-        out_.stateProgress = 0.0f;
-        out_.stridePhase = stridePhase_;
-        out_.strideBounce = strideBounce;
-        out_.gaitWeight = gaitWeight_;
-        out_.facingYaw3D = facingYaw3D_;
-        out_.yawVel3D = yawVel3D_;
-        out_.facingX = facingX_;
-        out_.facingDirSmooth = facingDirSmooth_;
-        out_.bodyLean = bodyLean_;
-        out_.squashY = 1.0f;
-        out_.shadowScale = 1.0f;
-        out_.shadowAlpha = 1.0f;
-        out_.homeBlend = 1.0f;
-        out_.subpixelOffset = {pos_.x - std::floor(pos_.x), pos_.y - std::floor(pos_.y)};
-        out_.atHome = (state_ == ChaseState::Idle);
-        out_.settled = settled;
-        out_.desiredTarget = restTarget;
-        out_.moveDir = lastMoveDir_;
-        return out_;
+        return stepDirectFollow(in, DirectFollowParams{
+            .dt = dt,
+            .sCur = sCur,
+            .sEff = sEff,
+            .safeDpi = safeDpi,
+            .focusScale = focusScale,
+            .cursorMoving = cursorMoving,
+            .customOffset = customOffset
+        });
     }
+    wasDirectFollow_ = false;
+    Vec2 restTarget = computeRestTarget(in, sCur, dt, true);
 
     float rx = std::max(1.0f, profile_.focusAvoidRadiusX * sCur);
     float ry = std::max(1.0f, profile_.focusAvoidRadiusY * sCur);
@@ -643,8 +820,8 @@ ChaseOutput ChaseController::step(const ChaseInput& in, float dtRaw) {
                               (profile_.chaseTrailDist * (in.dragging ? 0.80f : 1.0f) * sCur) / std::min(rx, ry));
 
     float distToRest = length2(restTarget - pos_);
-    float fDist = smoothstep(110.0f * sCur, 210.0f * sCur, distToRest);
-    float fVel = smoothstep(180.0f * safeDpi, 340.0f * safeDpi, length2(cursorVelSmooth_));
+    float fDist = smoothstep(110.0f * sResp, 210.0f * sResp, distToRest);
+    float fVel = smoothstep(180.0f * safeDpi, 340.0f * safeDpi, cvSpeed);
     float fStill = 1.0f - smoothstep(restSettleSec * 0.55f, restSettleSec, cursorStillTimer_);
     float trailWeight = in.hasOverrideTarget
         ? 0.0f
@@ -655,7 +832,7 @@ ChaseOutput ChaseController::step(const ChaseInput& in, float dtRaw) {
                                (state_ == ChaseState::PounceAir && cursorStillTimer_ < restSettleSec)) &&
                               distToRest > profile_.pounceMinDist * sCur;
     float wantHome = (!committedLongChase && !in.hasOverrideTarget) ? (1.0f - trailWeight) : 0.0f;
-    float blendRate = (wantHome < homeBlend_) ? (14.0f * k) : (8.5f * k);
+    float blendRate = (wantHome < homeBlend_) ? (14.0f * k) : (9.5f * k);
     homeBlend_ = lerpf(homeBlend_, wantHome, expSmoothing(blendRate, dt));
 
     float tgtTheta = angleWrap(trailAngle_ + homeBlend_ * angleWrap(restTheta - trailAngle_));
@@ -733,13 +910,20 @@ ChaseOutput ChaseController::step(const ChaseInput& in, float dtRaw) {
         float vMag = l4SoftCap(vArrive, vCap);
         Vec2 vCmd = leadDir * vMag;
 
-        if (homeBlend_ < 0.55f && !in.hasOverrideTarget) {
-            float ffMask = (1.0f - homeBlend_) * smoothstep(45.0f * sEff, 220.0f * sEff, dist);
-            vCmd += cursorVelSmooth_ * (profile_.kFeedForward * ffMask);
-            float cmdLen = length2(vCmd);
-            float ffCap = vCap * 1.05f;
-            if (cmdLen > 1e-4f) {
-                vCmd *= (l4SoftCap(cmdLen, ffCap) / cmdLen);
+        if (!in.hasOverrideTarget && cvSpeed > 25.0f * safeDpi && dist > 1e-3f) {
+            const float cvAlign = (cursorVelSmooth_.x * toTargetDir.x + cursorVelSmooth_.y * toTargetDir.y) / cvSpeed;
+            const float ffAlignGate = smoothstep(0.15f, 0.70f, cvAlign);
+            const float ffDistMask = smoothstep(10.0f * sResp, 50.0f * sResp, dist);
+            const float ffHomeMask = 1.0f - homeBlend_ * 0.50f;
+            const float ffVelGate = smoothstep(25.0f * safeDpi, 110.0f * safeDpi, cvSpeed);
+            const float ffMask = std::max(ffDistMask, 0.45f * ffVelGate) * ffHomeMask * ffAlignGate;
+            if (ffMask > 1e-3f) {
+                vCmd += cursorVelSmooth_ * (profile_.kFeedForward * ffMask);
+                float cmdLen = length2(vCmd);
+                float ffCap = vCap * 1.06f;
+                if (cmdLen > 1e-4f) {
+                    vCmd *= (l4SoftCap(cmdLen, ffCap) / cmdLen);
+                }
             }
         }
 
@@ -855,9 +1039,9 @@ ChaseOutput ChaseController::step(const ChaseInput& in, float dtRaw) {
                 speedMul = 0.78f;
                 omega = omegaVelBase * 0.85f;
             } else if (state_ == ChaseState::PounceLand) {
-                omega = omegaVelBase * 0.70f;
+                omega = omegaVelBase * 1.10f;
             } else if (state_ == ChaseState::SkidTurn) {
-                omega = omegaVelBase * 1.25f;
+                omega = omegaVelBase * 0.92f;
             }
 
             Vec2 vDes = computeDesiredVel(speedMul);
@@ -877,12 +1061,12 @@ ChaseOutput ChaseController::step(const ChaseInput& in, float dtRaw) {
             case ChaseState::Idle: {
                 runTimer_ = 0.0f;
                 runDistAccum_ = 0.0f;
-                atHome = (homeBlend_ > 0.75f && dist < profile_.stopDist * 2.5f * sCur);
-                if (atHome || (homeBlend_ > 0.85f && dist < profile_.stopDist * 3.0f * sCur)) {
+                atHome = (homeBlend_ > 0.75f && dist < profile_.stopDist * 2.5f * sResp);
+                if (atHome || (homeBlend_ > 0.85f && dist < profile_.stopDist * 3.0f * sResp)) {
                     pounceUsedInChase_ = false;
                 }
-                if (insideFocus || dist > profile_.wakeDist * sCur || vHat > 0.08f) {
-                    if (!insideFocus && dist > profile_.runTriggerDist * sCur) {
+                if (insideFocus || dist > profile_.wakeDist * sResp || vHat > 0.08f) {
+                    if (!insideFocus && dist > profile_.runTriggerDist * sResp) {
                         if (dist > profile_.pounceTriggerDist * 1.2f * sCur && pounceCooldownTimer_ <= 0.0f) {
                             pounceUsedInChase_ = false;
                         }
@@ -897,17 +1081,17 @@ ChaseOutput ChaseController::step(const ChaseInput& in, float dtRaw) {
                 runTimer_ = 0.0f;
                 runDistAccum_ = 0.0f;
                 if (stateTime_ >= 0.10f / k &&
-                    ((dist > profile_.runTriggerDist * 1.08f * sCur && vHat > 0.24f) || vHat > 0.42f)) {
+                    ((dist > profile_.runTriggerDist * 1.08f * sResp && vHat > 0.24f) || vHat > 0.42f)) {
                     if (dist > profile_.pounceTriggerDist * 1.2f * sCur && pounceCooldownTimer_ <= 0.0f) {
                         pounceUsedInChase_ = false;
                     }
                     enterState(ChaseState::AccelerateRun);
-            } else if (stateTime_ >= 0.10f / k &&
-                       dist <= profile_.stopDist * 2.0f * sCur &&
-                       vHat < 0.085f &&
-                       !insideFocus) {
-                enterState(ChaseState::Idle);
-            }
+                } else if (stateTime_ >= 0.10f / k &&
+                           dist <= profile_.stopDist * 2.0f * sResp &&
+                           vHat < 0.085f &&
+                           !insideFocus) {
+                    enterState(ChaseState::Idle);
+                }
                 break;
             }
             case ChaseState::AccelerateRun: {
@@ -932,13 +1116,13 @@ ChaseOutput ChaseController::step(const ChaseInput& in, float dtRaw) {
                            align > 0.70f) {
                     enterState(ChaseState::PouncePrep);
                     justStartedPounce = true;
-            } else if (stateTime_ >= 0.14f / k &&
-                       dist <= profile_.stopDist * 2.0f * sCur &&
-                       vHat < 0.085f &&
-                       !insideFocus) {
-                enterState(ChaseState::Idle);
-            } else if (stateTime_ >= 0.14f / k &&
-                           dist < profile_.runTriggerDist * 0.62f * sCur &&
+                } else if (stateTime_ >= 0.14f / k &&
+                           dist <= profile_.stopDist * 2.0f * sResp &&
+                           vHat < 0.085f &&
+                           !insideFocus) {
+                    enterState(ChaseState::Idle);
+                } else if (stateTime_ >= 0.14f / k &&
+                           dist < profile_.runTriggerDist * 0.62f * sResp &&
                            curSpeed < walkMax * 1.15f) {
                     enterState(ChaseState::Walk);
                 }
@@ -1021,15 +1205,18 @@ ChaseOutput ChaseController::step(const ChaseInput& in, float dtRaw) {
                         Vec2 landDir = pounceEnd_ - pounceStart_;
                         float lLen = length2(landDir);
                         landDir = (lLen > 1e-4f) ? (landDir / lLen) : dir;
-                        float landFrac = (cursorStillTimer_ >= restSettleSec && !in.hasOverrideTarget) ? 0.22f : 0.48f;
-                        float landSp = clampf(length2(pounceStartVel_) * landFrac, 60.0f * k * sEff,
-                                              (landFrac < 0.3f ? 170.0f : 420.0f) * k * sEff);
+                        float landFrac = (cursorStillTimer_ >= restSettleSec && !in.hasOverrideTarget) ? 0.14f : 0.46f;
+                        float landSp = clampf(length2(pounceStartVel_) * landFrac, 30.0f * k * sEff,
+                                              (landFrac < 0.25f ? 105.0f : 420.0f) * k * sEff);
                         pounceEndVel_ = landDir * landSp;
                         pounceBaseEnd_ = pounceEnd_;
                         float avgSp = std::max(450.0f * k * sEff, 0.5f * (length2(pounceStartVel_) + length2(pounceEndVel_)));
-                        float arcDur = std::sqrt(20.0f * length2(pounceArcOffset_) / std::max(1.0f, 4500.0f * k2 * sEff));
+                        float arcDur = std::sqrt(20.0f * length2(pounceArcOffset_) / std::max(1.0f, 3600.0f * k2 * sEff));
+                        float maxDur = (length2(pounceArcOffset_) > 1.0f)
+                            ? std::max(pounceAirMaxDur, std::min(0.42f / k, arcDur))
+                            : pounceAirMaxDur;
                         pounceAirDur_ = clampf(std::max(pounceActualDist_ / avgSp, arcDur),
-                                               pounceAirMinDur, pounceAirMaxDur);
+                                               pounceAirMinDur, maxDur);
                         pounceUsedInChase_ = true;
                         enterState(ChaseState::PounceAir);
                         justLaunchedAir = true;
@@ -1045,8 +1232,8 @@ ChaseOutput ChaseController::step(const ChaseInput& in, float dtRaw) {
                 squashY = lerpf(dip, 1.0f, smoothstep(0.0f, 1.0f, stateProgress));
                 if (stateTime_ >= pounceLandDur) {
                     pounceCooldownTimer_ = pounceCooldown;
-                    if (dist > profile_.runTriggerDist * sCur) enterState(ChaseState::AccelerateRun);
-                    else if (dist > profile_.stopDist * 2.0f * sCur) enterState(ChaseState::Walk);
+                    if (dist > profile_.runTriggerDist * sResp) enterState(ChaseState::AccelerateRun);
+                    else if (dist > profile_.stopDist * 2.0f * sResp) enterState(ChaseState::Walk);
                     else enterState(ChaseState::Idle);
                 }
                 break;

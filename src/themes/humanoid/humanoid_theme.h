@@ -6,6 +6,7 @@
 #include "core/gesture_tracker.h"
 #include "core/particle_system.h"
 #include "core/theme.h"
+#include "core/wheel_motion.h"
 #include "humanoid_animator.h"
 #include "humanoid_sprite_pack.h"
 #include "themes/ani_anime/ani_anime_theme.h"
@@ -28,6 +29,9 @@ public:
     void setFollowMode(FollowMode mode) override { followMode_ = mode; pixelsDirty_ = true; }
     void setOffset(Vec2 offset) override { offset_ = offset; pixelsDirty_ = true; }
     void setStripCornerBadge(bool enabled) override;
+    void setCosplay(const std::string& outfitId, const std::string& headwearId,
+                    const std::string& appendageId = "") override;
+    void setBodyType(BodyType bodyType) override;
     void onMonitorChanged(const RectI& area, float dpiScale, Vec2 cursorPos) override;
 
     void update(const InputSnapshot& input, double dt) override;
@@ -51,10 +55,16 @@ public:
     void renderTurnSample(Canvas2D& canvas, int variant, float turnYawRad, float pitchRad,
                           ChaseState locoOverride, float stridePhase,
                           Vec2 pivot, float scale, float dpiScale = 1.0f);
+    void renderWheelSample(Canvas2D& canvas, int variant, float flipRad, float twirlRad,
+                           float twirlDir, Vec2 pivot, float scale, float dpiScale = 1.0f);
     void renderPropSample(Canvas2D& canvas, Vec2 center, float radius, float rotation,
                           float timeSec, float dpiScale = 1.0f) const;
 
     const HumanoidSpec& spec() const { return spec_; }
+    const std::string& cosplayOutfit() const { return cosplayOutfit_; }
+    const std::string& cosplayHeadwear() const { return cosplayHeadwear_; }
+    const std::string& cosplayAppendage() const { return cosplayAppendage_; }
+    BodyType bodyType() const { return bodyType_; }
     int runFrameCount(int variant) const;
     int loadedVariantCount() const;
 
@@ -64,8 +74,69 @@ private:
     void clearAniClips();
     void loadAniClips() const;
     const SpriteClip& aniClipForExpr(HumanoidExpr expr, int variant) const;
+    struct WheelRenderState {
+        bool anyActive = false;
+        float extraAirLift = 0.0f;
+        float comY = 0.0f;
+        float rollRad = 0.0f;
+        float scaleX = 1.0f;
+        float scaleY = 1.0f;
+        float extraSkewX = 0.0f;
+        bool usePitchOverride = false;
+        float overrideHeadPitch = 0.0f;
+        float overrideBodyPitch = 0.0f;
+        float trapezoidTaper = 0.0f;
+        bool twirlActive = false;
+        float twirlPhi = 0.0f;
+        float twirlDir = 1.0f;
+        float swirlAmp = 0.0f;
+    };
+
+    struct PoseDrawPlan {
+        const HumanoidMipSprite* spr = nullptr;
+        float drawH = 92.0f;
+        float localSx = 1.0f;
+        float extraRotateRad = 0.0f;
+        float flipSignX = 1.0f;
+        float headYawRad = 0.0f;
+        float bodyYawRad = 0.0f;
+        float headPitchRad = 0.0f;
+        float bodyPitchRad = 0.0f;
+    };
+
+    struct LayeredSpriteDraw {
+        const SpriteMipChain* mips = nullptr;
+        const SpriteSurfaceMap* surface = nullptr;
+        uint64_t colorTexId = 0;
+        uint64_t surfaceTexId = 0;
+        float pivotX = 0.0f;
+        float pivotY = 0.0f;
+        float offsetX = 0.0f;
+        float offsetY = 0.0f;
+        float contentH = 1.0f;
+        float localAnchorX = 0.0f;
+        float localAnchorY = 0.0f;
+        float rotateRad = 0.0f;
+        float scaleX = 1.0f;
+        float scaleY = 1.0f;
+        float parallaxMul = 1.0f;
+        bool useRowWarp = false;
+        std::array<SpriteRowWarp, 32> rowWarps{};
+    };
+
+    WheelRenderState computeWheelRenderState(const HumanoidAnimOutput& ao, float targetH) const;
+    PoseDrawPlan resolvePoseDrawPlan(const HumanoidStylePack& pack, const HumanoidVariantDef& vd,
+                                     const HumanoidAnimOutput& ao, const WheelRenderState& ws,
+                                     const HumanoidMipSprite* sprA, float targetH,
+                                     bool requireGpuIds) const;
+    size_t collectLayeredDraws(const HumanoidMipSprite& spr, float targetH, bool isPixel,
+                               const HumanoidAnimOutput& ao, const WheelRenderState& ws,
+                               std::array<LayeredSpriteDraw, 5>& outDraws) const;
     const HumanoidMipSprite* samplePoseSprite(const HumanoidStylePack& pack, HumanoidPose pose,
                                               int runFrameIdx, HumanoidPose& outActualPose) const;
+    void drawSpriteLayerAt(Canvas2D& canvas, const LayeredSpriteDraw& layer, float targetH,
+                           bool isPixel, float alpha, float desat,
+                           const SpriteVolumetricParams& vol, float dpiScale) const;
     void drawSpriteAt(Canvas2D& canvas, const HumanoidMipSprite& spr, float targetH,
                       bool isPixel, float alpha, float desat,
                       const SpriteRowWarp* rowWarps, int warpCount,
@@ -94,6 +165,10 @@ private:
     FollowMode followMode_ = FollowMode::Chase;
     Vec2 offset_{0.0f, 0.0f};
     bool stripCornerBadge_ = true;
+    std::string cosplayOutfit_;
+    std::string cosplayHeadwear_;
+    std::string cosplayAppendage_;
+    BodyType bodyType_ = BodyType::Chibi;
 
     RectI monitorRect_{0, 0, 1920, 1080};
     float dpiScale_ = 1.0f;
@@ -105,7 +180,8 @@ private:
 
     Vec2 cursorPos_{};
     float animTime_ = 0.0f;
-    float spinAngle_ = 0.0f;
+    WheelAxisAnimator wheelFlip_;
+    WheelAxisAnimator wheelTwirl_;
     float shiverOffset_ = 0.0f;
     float sleepBubbleSize_ = 0.0f;
     float wakuBubbleAmount_ = 0.0f;
@@ -118,7 +194,6 @@ private:
     double smugUntil_ = -10.0;
     double petUntil_ = -10.0;
     double shockUntil_ = -10.0;
-    double scrollSpinStart_ = -10.0;
     double wakuBubbleUntil_ = -10.0;
     double nextIdleMicroAct_ = 3.2;
     double nextCrumbTime_ = 0.0;

@@ -560,7 +560,7 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
                                                 static_cast<unsigned int>(m.clientHeight),
                                                 0, 0, 0xFF1C1923UL);
             if (!settingsWin) return;
-            if (x.XStoreName) x.XStoreName(dpy, settingsWin, "AnimatedCursor Settings (Dear ImGui)");
+            if (x.XStoreName) x.XStoreName(dpy, settingsWin, "AnimatedCursor Settings");
             x.XSelectInput(dpy, settingsWin,
                 linux_x11::kButtonPressMask | linux_x11::kButtonReleaseMask |
                 linux_x11::kPointerMotionMask | linux_x11::kStructureNotifyMask);
@@ -611,6 +611,8 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
                         else if (ev.xbutton.button == 2) settingsPanel.onMouseButton(2, down);
                         else if (down && ev.xbutton.button == 4) settingsPanel.onMouseWheel(0.0f, 1.0f);
                         else if (down && ev.xbutton.button == 5) settingsPanel.onMouseWheel(0.0f, -1.0f);
+                        else if (down && ev.xbutton.button == 6) settingsPanel.onMouseWheel(-1.0f, 0.0f);
+                        else if (down && ev.xbutton.button == 7) settingsPanel.onMouseWheel(1.0f, 0.0f);
                     } else if (ev.type == linux_x11::kConfigureNotify) {
                         settingsPanel.onResize(ev.xconfigure.width, ev.xconfigure.height);
                     } else if (ev.type == linux_x11::kClientMessage) {

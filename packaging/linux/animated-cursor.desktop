@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=AnimatedCursor
-Comment=Lightweight cross-platform C++20 animated cursor companion
+Comment=Lightweight cross-platform animated cursor companion with anime and agent themes
 Exec=/usr/bin/animated-cursor
 Icon=animated-cursor
 Categories=Utility;Amusement;

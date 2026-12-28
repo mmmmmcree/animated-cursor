@@ -24,6 +24,7 @@ public:
     void toggle();
     bool isVisible() const { return visible_; }
     double desiredIntervalSec() const;
+    void requestImmediateRedraw() { markInputDirty(); }
 
     ui::SettingsActionFlags updateAndPresent(AppController& ctrl, double dt);
 
@@ -31,8 +32,10 @@ private:
     static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT handleMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     bool ensureWindow();
+    bool recreateWindowPreservingRect();
     bool ensureBackBuffer(int w, int h);
     void destroyBackBuffer();
+    void presentCpuCanvas();
     void markInputDirty();
 
     HINSTANCE instance_ = nullptr;
@@ -43,6 +46,7 @@ private:
     HWND hwnd_ = nullptr;
     HDC memDc_ = nullptr;
     HBITMAP dibBmp_ = nullptr;
+    HGDIOBJ oldBmp_ = nullptr;
     void* dibBits_ = nullptr;
     int dibW_ = 0;
     int dibH_ = 0;
@@ -52,6 +56,7 @@ private:
     bool needsImmediatePresent_ = true;
     bool visible_ = false;
     bool classRegistered_ = false;
+    bool hwndBoundToDxgi_ = false;
     ui::SettingsPanel panel_;
 };
 

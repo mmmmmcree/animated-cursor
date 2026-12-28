@@ -5,6 +5,7 @@
 #include "core/math_utils.h"
 #include "core/particle_system.h"
 #include "core/theme.h"
+#include "core/wheel_motion.h"
 #include <array>
 #include <filesystem>
 #include <string>
@@ -96,7 +97,9 @@ private:
         float scaleX,
         float scaleY,
         float tiltRad,
-        float alpha) const;
+        float alpha,
+        float spinScaleX = 1.0f,
+        float spinScaleY = 1.0f) const;
     void drawProceduralAnyaFallback(Canvas2D& canvas, float halfSize, float alpha) const;
     void drawPeanutProp(Canvas2D& canvas, Vec2 center, float radius, float rotation, float alpha) const;
 
@@ -128,9 +131,10 @@ private:
 
     float facing_ = 1.0f;
     float flipScaleX_ = 1.0f;
+    float directOrbitAngle_ = 0.78f;
+    bool directOrbitInit_ = false;
     float hopPhase_ = 0.0f;
     float hopOffset_ = 0.0f;
-    float spinAngle_ = 0.0f;
     float shiverOffset_ = 0.0f;
     float animTime_ = 0.0f;
     float currentSpeed_ = 0.0f;
@@ -139,9 +143,9 @@ private:
     ExprState state_ = ExprState::Idle;
     double happyUntil_ = -10.0;
     double smugUntil_ = -10.0;
-    double scrollSpinStart_ = -10.0;
-    double scrollSpinDuration_ = 0.55;
     double dizzyUntil_ = -10.0;
+    WheelAxisAnimator flip_;
+    WheelAxisAnimator twirl_;
     double nextSleepZTime_ = 0.0;
     double nextHandSparkleTime_ = 0.0;
     double nextGhostSampleTime_ = 0.0;

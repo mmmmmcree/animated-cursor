@@ -1,7 +1,7 @@
 # Zero-CMake Linux Makefile (builds directly in WSL Ubuntu without -dev packages!)
 CXX      ?= g++
-CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -DAC_APP_VERSION=\"1.1.0\" -Isrc -Ithird_party/imgui
-IMGUI_FLAGS ?= -std=c++20 -O2 -w -Ithird_party/imgui
+CXXFLAGS ?= -std=c++23 -O2 -Wall -Wextra -DAC_APP_VERSION=\"1.1.0\" -Isrc -Ithird_party/imgui
+IMGUI_FLAGS ?= -std=c++23 -O2 -w -Ithird_party/imgui
 LDFLAGS  ?= -ldl -lpthread
 
 OUT_DIR  := build-linux
@@ -27,7 +27,13 @@ CORE_SRCS := \
 
 THEME_SRCS := \
 	src/themes/register_themes.cpp \
-	src/themes/chibi/chibi_rig.cpp \
+	src/themes/humanoid/humanoid_sprite_pack.cpp \
+	src/themes/humanoid/humanoid_cosplay.cpp \
+	src/themes/humanoid/humanoid_layers.cpp \
+	src/themes/humanoid/humanoid_props.cpp \
+	src/themes/humanoid/humanoid_animator.cpp \
+	src/themes/humanoid/humanoid_theme.cpp \
+	src/themes/humanoid/humanoid_catalog.cpp \
 	src/themes/agents/agent_theme.cpp \
 	src/themes/ani_anime/ani_anime_theme.cpp \
 	src/themes/anya/anya_theme.cpp \
@@ -35,6 +41,9 @@ THEME_SRCS := \
 	src/themes/cat/cat_clips.cpp \
 	src/themes/cat/cat_theme.cpp \
 	src/themes/slime/slime_theme.cpp
+
+GPU_SRCS := \
+	src/gpu/vulkan/vulkan_backend.cpp
 
 UI_SRCS := \
 	src/ui/imgui_sw_renderer.cpp \
@@ -45,7 +54,7 @@ PLAT_SRCS := \
 	src/platform/linux/linux_platform.cpp
 
 IMGUI_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(IMGUI_SRCS))
-LIB_OBJS   := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(CORE_SRCS) $(THEME_SRCS) $(UI_SRCS) $(PLAT_SRCS))
+LIB_OBJS   := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(CORE_SRCS) $(THEME_SRCS) $(GPU_SRCS) $(UI_SRCS) $(PLAT_SRCS))
 
 APP_OBJ  := $(OBJ_DIR)/src/app/main.o
 TEST_OBJ := $(OBJ_DIR)/tests/core_tests.o

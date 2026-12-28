@@ -51,7 +51,8 @@ private:
         Wake,
         SpinFall,
         Purr360,
-        Roll
+        Roll,
+        WheelSpin
     };
 
     struct FootLock {
@@ -168,6 +169,12 @@ private:
     float scrollRate_ = 0.0f;
     float rollVel_ = 0.0f;
     float rollSum_ = 0.0f;
+    double hScrollUntilMs_ = -1e9;
+    float hScrollAccum_ = 0.0f;
+    float hScrollDir_ = 1.0f;
+    float hScrollRate_ = 0.0f;
+    float hSpinVel_ = 0.0f;
+    float hSpinSum_ = 0.0f;
 
     PawAction paw_{};
     std::deque<int> pawQueue_;

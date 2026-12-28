@@ -129,6 +129,12 @@ enum class RenderBackend : uint8_t {
     Cpu = 1
 };
 
+enum class BodyType : uint8_t {
+    Standard = 0, // 标准原版比例
+    Chibi    = 1, // 幼态小短腿 (默认推荐)
+    Mini     = 2  // 超Q豆丁
+};
+
 struct InputSnapshot {
     Vec2 cursorPos{};
     Vec2 delta{};
@@ -150,10 +156,16 @@ struct InputSnapshot {
     bool middleClicked = false;
     int clickCombo = 0;
 
-    int wheelDelta = 0;
+    int wheelDelta = 0;   // Legacy vertical alias (+up / -down)
+    int wheelDeltaY = 0;  // Vertical scroll (+up / -down, 120 per notch)
+    int wheelDeltaX = 0;  // Horizontal scroll (+right / -left, 120 per notch)
     bool shakeTriggered = false;
     bool systemCursorVisible = true;
     CursorSemantic semanticCursor = CursorSemantic::Arrow;
+
+    // Intentional: ignore legacy wheelDelta when horizontal-only wheelDeltaX is populated.
+    int effectiveWheelY() const { return (wheelDeltaY != 0) ? wheelDeltaY : ((wheelDeltaX == 0) ? wheelDelta : 0); }
+    int effectiveWheelX() const { return wheelDeltaX; }
 };
 
 struct LayerRequest {

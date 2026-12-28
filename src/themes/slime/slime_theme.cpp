@@ -57,7 +57,7 @@ SlimeTheme::Palette SlimeTheme::paletteFor(int variant) const {
 
 bool SlimeTheme::initialize(const ThemeRuntimeOptions& opts) {
     variantIndex_ = std::clamp(opts.variantIndex, 0, 2);
-    scale_ = clampf(opts.scale, 0.30f, 3.0f);
+    scale_ = clampf(opts.scale, 0.25f, 4.5f);
     chaseSpeed_ = clampf(opts.chaseSpeed, 0.40f, 2.50f);
     followMode_ = opts.followMode;
     offset_ = opts.offset;
@@ -71,7 +71,7 @@ void SlimeTheme::setVariant(int index) {
 }
 
 void SlimeTheme::setScale(float scale) {
-    scale_ = clampf(scale, 0.30f, 3.0f);
+    scale_ = clampf(scale, 0.25f, 4.5f);
 }
 
 void SlimeTheme::onMonitorChanged(const RectI& area, float dpiScale, Vec2 cursorPos) {
@@ -172,11 +172,19 @@ void SlimeTheme::update(const InputSnapshot& input, double dtRaw) {
         squashSpring_.impulse(-4.5f);
         wobbleSpring_.impulse(5.0f);
     }
-    if (input.wheelDelta != 0) {
-        spinStart_ = input.time;
+    const int wy = input.effectiveWheelY();
+    const int wx = input.effectiveWheelX();
+    if (wy != 0) {
+        flip_.trigger(wy, 0.54f);
         happyUntil_ = std::max(happyUntil_, input.time + 0.72);
-        squashSpring_.impulse(7.0f);
+        squashSpring_.impulse(6.5f);
         particles_.spawnDroplets({0, -42.0f * scale_}, 6, 130.0f * scale_, 5.5f * scale_, pal.top);
+    }
+    if (wx != 0) {
+        twirl_.trigger(wx, 0.50f);
+        happyUntil_ = std::max(happyUntil_, input.time + 0.68);
+        wobbleSpring_.impulse(7.5f);
+        particles_.spawnDroplets({0, -34.0f * scale_}, 5, 115.0f * scale_, 4.8f * scale_, pal.caustic);
     }
     if (input.shakeTriggered) {
         dizzyUntil_ = input.time + 1.9;
@@ -184,12 +192,12 @@ void SlimeTheme::update(const InputSnapshot& input, double dtRaw) {
         wobbleSpring_.impulse(10.0f);
     }
 
-    if (input.time - spinStart_ < 0.54) {
-        float u = static_cast<float>((input.time - spinStart_) / 0.54);
-        spinAngle_ = smoothstep(0.0f, 1.0f, u) * kTau;
-    } else {
-        spinAngle_ = 0.0f;
+    if (flip_.step(dt)) {
+        squashSpring_.impulse(-6.5f);
+        wobbleSpring_.impulse(5.5f);
+        particles_.spawnDroplets({0, -14.0f * scale_}, 4, 82.0f * scale_, 4.0f * scale_, pal.mid);
     }
+    twirl_.step(dt);
 
     if (input.time < dizzyUntil_) expr_ = SlimeExpr::DizzyShake;
     else if (input.time < petUntil_) expr_ = SlimeExpr::LovePet;
@@ -237,6 +245,7 @@ void SlimeTheme::update(const InputSnapshot& input, double dtRaw) {
 
 double SlimeTheme::recommendedHz(int maxFps) const {
     if (orbActive_ || particles_.hasAlive() || chaseOut_.state != ChaseState::Idle ||
+        flip_.isActive() || twirl_.isActive() ||
         speed_ > 25.0f * dpiScale_ || expr_ != SlimeExpr::Normal) {
         return static_cast<double>(std::min(maxFps, 120));
     }
@@ -311,7 +320,9 @@ void SlimeTheme::drawTopper(Canvas2D& canvas, int variant, Vec2 apex, float s, f
 void SlimeTheme::drawSlimeBody(Canvas2D& canvas, SlimeExpr expr, int variant, Vec2 pivot,
                                float s, float sx, float sy, float shear, float wobble, float spin,
                                float airLift, float shadowScale, float shadowAlpha,
-                               Vec2 lookDir, float timeSec, float dpiScale) const {
+                               Vec2 lookDir, float timeSec, float dpiScale,
+                               const WheelAxisAnimator* flip,
+                               const WheelAxisAnimator* twirl) const {
     Palette pal = paletteFor(variant);
 
     // 64-vertex smooth plump mochi-pudding dome with harmonic jiggle (Genshin / Rimuru silhouette!)
@@ -337,20 +348,50 @@ void SlimeTheme::drawSlimeBody(Canvas2D& canvas, SlimeExpr expr, int variant, Ve
     Path2D dome = makeDome(wobble);
     Vec2 apex{0.0f, -49.0f * s};
 
+    const bool flipping = (flip && flip->isActive());
+    const bool twirling = (twirl && twirl->isActive());
+    const float flipArc = flipping ? flip->hopArc() : 0.0f;
+    const float twirlArc = twirling ? twirl->hopArc() : 0.0f;
+    const float flipLift = 28.0f * s * flipArc;
+    const float twirlLift = 8.0f * s * twirlArc;
+    const float wheelLift = std::max(flipLift, twirlLift);
+    const float totalLift = (expr == SlimeExpr::SleepPuddle) ? 0.0f : std::max(airLift, wheelLift);
+    float effShadowScale = shadowScale;
+    float effShadowAlpha = shadowAlpha;
+    if (wheelLift > airLift && expr != SlimeExpr::SleepPuddle) {
+        const float extra = clampf(wheelLift / (32.0f * s), 0.0f, 1.0f);
+        effShadowScale = std::min(shadowScale, 1.0f - 0.26f * extra);
+        effShadowAlpha = std::min(shadowAlpha, 1.0f - 0.32f * extra);
+    }
+
+    const float cT = flipping ? std::cos(flip->angle) : 1.0f;
+    const float sT = flipping ? std::sin(flip->angle) : 0.0f;
+    const float pitchSy = ((cT >= 0.0f) ? 1.0f : -1.0f) * (0.28f + 0.72f * std::abs(cT));
+    const float depthMul = 1.0f + 0.14f * sT;
+    const float flipTilt = 0.24f * sT;
+    const float bulgeSx = twirling ? (1.0f + 0.08f * twirlArc) : 1.0f;
+
     canvas.setTransform(Mat2D::scale(dpiScale, dpiScale));
 
     // Soft multi-layer tinted ground contact shadow snug right beneath base
     for (int i = 0; i < 4; ++i) {
-        float r = (34.0f - i * 4.5f) * s * clampf(sx, 0.85f, 1.35f) * shadowScale;
-        canvas.fillEllipse({pivot.x, pivot.y + 0.5f * s}, r, r * 0.22f, pal.shadow.withAlpha(0.14f * shadowAlpha));
+        float r = (34.0f - i * 4.5f) * s * clampf(sx * bulgeSx, 0.85f, 1.35f) * effShadowScale;
+        canvas.fillEllipse({pivot.x, pivot.y + 0.5f * s}, r, r * 0.22f, pal.shadow.withAlpha(0.14f * effShadowAlpha));
     }
 
     canvas.pushTransform();
-    canvas.concatTransform(Mat2D::translate(pivot.x, pivot.y - (expr == SlimeExpr::SleepPuddle ? 0.0f : airLift)));
-    canvas.concatTransform(Mat2D::translate(0.0f, -24.0f * s));
-    canvas.concatTransform(Mat2D::rotate(spin));
-    canvas.concatTransform(Mat2D::translate(0.0f, 24.0f * s));
-    canvas.concatTransform(Mat2D::scale(sx, sy));
+    canvas.concatTransform(Mat2D::translate(pivot.x, pivot.y - totalLift));
+    if (flipping) {
+        canvas.concatTransform(Mat2D::translate(0.0f, -24.0f * s));
+        canvas.concatTransform(Mat2D::rotate(flipTilt));
+        canvas.concatTransform(Mat2D::scale(depthMul, pitchSy * depthMul));
+        canvas.concatTransform(Mat2D::translate(0.0f, 24.0f * s));
+    } else if (std::abs(spin) > 1e-4f) {
+        canvas.concatTransform(Mat2D::translate(0.0f, -24.0f * s));
+        canvas.concatTransform(Mat2D::rotate(spin));
+        canvas.concatTransform(Mat2D::translate(0.0f, 24.0f * s));
+    }
+    canvas.concatTransform(Mat2D::scale(sx * bulgeSx, sy));
     canvas.concatTransform(Mat2D::skewX(shear * 0.6f));
 
     // PASS 1: Unified die-cut white vinyl sticker halo (#F6F6F3)!
@@ -384,68 +425,83 @@ void SlimeTheme::drawSlimeBody(Canvas2D& canvas, SlimeExpr expr, int variant, Ve
     canvas.popClip();
     canvas.strokePath(dome, 2.4f * s, pal.outline, true, true);
 
-    // PASS 3: 2.5D parallax cute anime face!
-    Vec2 eyeOff = lookDir * (3.2f * s);
-    float eyeY = -22.5f * s + eyeOff.y * 0.5f;
-    ColorF faceInk{pal.outline.r * 0.55f, pal.outline.g * 0.55f, pal.outline.b * 0.55f, 1.0f};
+    // PASS 3: 2.5D parallax cute anime face (with horizontal hemisphere occlusion & pitch parallax)
+    const float faceCos = twirling ? std::cos(twirl->angle) : 1.0f;
+    const float faceOffsetX = twirling ? (std::sin(twirl->angle) * 20.0f * s) : 0.0f;
+    const float faceOffsetY = flipping ? (sT * 9.0f * s) : 0.0f;
+    const bool showFace = (!twirling || faceCos > 0.05f);
 
-    for (float sign : {-1.0f, 1.0f}) {
-        float ex = sign * 10.5f * s + eyeOff.x;
-        if (expr == SlimeExpr::HappyPop) {
-            Path2D chev;
-            chev.moveTo({ex - sign * 4.2f * s, eyeY - 3.2f * s});
-            chev.lineTo({ex + sign * 3.0f * s, eyeY});
-            chev.lineTo({ex - sign * 4.2f * s, eyeY + 3.2f * s});
-            canvas.strokePath(chev, 2.7f * s, faceInk, true, true);
-        } else if (expr == SlimeExpr::LovePet) {
-            Path2D arch;
-            arch.moveTo({ex - 4.8f * s, eyeY + 2.0f * s});
-            arch.quadTo({ex, eyeY - 4.8f * s}, {ex + 4.8f * s, eyeY + 2.0f * s}, 8);
-            canvas.strokePath(arch, 2.6f * s, faceInk, true, true);
-        } else if (expr == SlimeExpr::DizzyShake) {
-            Path2D sp;
-            for (int i = 0; i <= 20; ++i) {
-                float u = static_cast<float>(i) / 20.0f;
-                float a = u * kTau * 2.0f + timeSec * 7.0f * sign;
-                float r = 4.6f * s * (0.1f + 0.9f * u);
-                Vec2 p{ex + std::cos(a) * r, eyeY + std::sin(a) * r};
-                if (i == 0) sp.moveTo(p); else sp.lineTo(p);
-            }
-            canvas.strokePath(sp, 2.0f * s, faceInk, true, true);
-        } else if (expr == SlimeExpr::SleepPuddle) {
-            Path2D lid;
-            lid.moveTo({ex - 4.8f * s, eyeY});
-            lid.quadTo({ex, eyeY + 3.0f * s}, {ex + 4.8f * s, eyeY}, 8);
-            canvas.strokePath(lid, 2.4f * s, faceInk, true, true);
-        } else {
-            canvas.fillEllipse({ex, eyeY}, 3.8f * s, 4.7f * s, faceInk);
-            canvas.fillCircle({ex - 1.2f * s, eyeY - 1.7f * s}, 1.5f * s, ColorF{1, 1, 1, 0.96f});
-            canvas.fillCircle({ex + 1.2f * s, eyeY + 1.4f * s}, 0.8f * s, ColorF{1, 1, 1, 0.85f});
+    if (showFace) {
+        canvas.pushTransform();
+        if (twirling || flipping) {
+            canvas.concatTransform(Mat2D::translate(faceOffsetX, faceOffsetY));
+            if (twirling) canvas.concatTransform(Mat2D::scale(faceCos, 1.0f));
         }
-        float blushA = (expr == SlimeExpr::LovePet || expr == SlimeExpr::HappyPop) ? 0.62f : 0.36f;
-        canvas.fillEllipse({ex + sign * 4.8f * s, eyeY + 5.8f * s}, 4.6f * s, 2.6f * s,
-                           ColorF::fromHex(0xFF6B94, blushA));
-    }
 
-    // Cute ω cat mouth!
-    Vec2 mc{eyeOff.x * 0.9f, eyeY + 4.2f * s};
-    Path2D mouth;
-    if (expr == SlimeExpr::DizzyShake) {
-        mouth.ellipse(mc, 3.2f * s, 2.4f * s);
-        canvas.strokePath(mouth, 1.9f * s, faceInk, true, true);
-    } else {
-        mouth.moveTo({mc.x - 4.6f * s, mc.y - 0.6f * s});
-        mouth.quadTo({mc.x - 2.3f * s, mc.y + 3.2f * s}, {mc.x, mc.y - 0.2f * s}, 6);
-        mouth.quadTo({mc.x + 2.3f * s, mc.y + 3.2f * s}, {mc.x + 4.6f * s, mc.y - 0.6f * s}, 6);
-        canvas.strokePath(mouth, 2.0f * s, faceInk, true, true);
-    }
+        Vec2 eyeOff = lookDir * (3.2f * s);
+        float eyeY = -22.5f * s + eyeOff.y * 0.5f;
+        ColorF faceInk{pal.outline.r * 0.55f, pal.outline.g * 0.55f, pal.outline.b * 0.55f, 1.0f};
 
-    // Sleep bubble
-    if (expr == SlimeExpr::SleepPuddle) {
-        float br = (6.0f + 3.5f * (0.5f + 0.5f * std::sin(timeSec * 2.1f))) * s;
-        Vec2 bc{mc.x + 6.0f * s, mc.y + 1.5f * s};
-        canvas.fillCircle(bc, br, ColorF::fromHex(0xE0F6FF, 0.55f));
-        canvas.strokeCircle(bc, br, 1.4f * s, ColorF{1, 1, 1, 0.92f});
+        for (float sign : {-1.0f, 1.0f}) {
+            float ex = sign * 10.5f * s + eyeOff.x;
+            if (expr == SlimeExpr::HappyPop) {
+                Path2D chev;
+                chev.moveTo({ex - sign * 4.2f * s, eyeY - 3.2f * s});
+                chev.lineTo({ex + sign * 3.0f * s, eyeY});
+                chev.lineTo({ex - sign * 4.2f * s, eyeY + 3.2f * s});
+                canvas.strokePath(chev, 2.7f * s, faceInk, true, true);
+            } else if (expr == SlimeExpr::LovePet) {
+                Path2D arch;
+                arch.moveTo({ex - 4.8f * s, eyeY + 2.0f * s});
+                arch.quadTo({ex, eyeY - 4.8f * s}, {ex + 4.8f * s, eyeY + 2.0f * s}, 8);
+                canvas.strokePath(arch, 2.6f * s, faceInk, true, true);
+            } else if (expr == SlimeExpr::DizzyShake) {
+                Path2D sp;
+                for (int i = 0; i <= 20; ++i) {
+                    float u = static_cast<float>(i) / 20.0f;
+                    float a = u * kTau * 2.0f + timeSec * 7.0f * sign;
+                    float r = 4.6f * s * (0.1f + 0.9f * u);
+                    Vec2 p{ex + std::cos(a) * r, eyeY + std::sin(a) * r};
+                    if (i == 0) sp.moveTo(p); else sp.lineTo(p);
+                }
+                canvas.strokePath(sp, 2.0f * s, faceInk, true, true);
+            } else if (expr == SlimeExpr::SleepPuddle) {
+                Path2D lid;
+                lid.moveTo({ex - 4.8f * s, eyeY});
+                lid.quadTo({ex, eyeY + 3.0f * s}, {ex + 4.8f * s, eyeY}, 8);
+                canvas.strokePath(lid, 2.4f * s, faceInk, true, true);
+            } else {
+                canvas.fillEllipse({ex, eyeY}, 3.8f * s, 4.7f * s, faceInk);
+                canvas.fillCircle({ex - 1.2f * s, eyeY - 1.7f * s}, 1.5f * s, ColorF{1, 1, 1, 0.96f});
+                canvas.fillCircle({ex + 1.2f * s, eyeY + 1.4f * s}, 0.8f * s, ColorF{1, 1, 1, 0.85f});
+            }
+            float blushA = (expr == SlimeExpr::LovePet || expr == SlimeExpr::HappyPop) ? 0.62f : 0.36f;
+            canvas.fillEllipse({ex + sign * 4.8f * s, eyeY + 5.8f * s}, 4.6f * s, 2.6f * s,
+                               ColorF::fromHex(0xFF6B94, blushA));
+        }
+
+        // Cute ω cat mouth!
+        Vec2 mc{eyeOff.x * 0.9f, eyeY + 4.2f * s};
+        Path2D mouth;
+        if (expr == SlimeExpr::DizzyShake) {
+            mouth.ellipse(mc, 3.2f * s, 2.4f * s);
+            canvas.strokePath(mouth, 1.9f * s, faceInk, true, true);
+        } else {
+            mouth.moveTo({mc.x - 4.6f * s, mc.y - 0.6f * s});
+            mouth.quadTo({mc.x - 2.3f * s, mc.y + 3.2f * s}, {mc.x, mc.y - 0.2f * s}, 6);
+            mouth.quadTo({mc.x + 2.3f * s, mc.y + 3.2f * s}, {mc.x + 4.6f * s, mc.y - 0.6f * s}, 6);
+            canvas.strokePath(mouth, 2.0f * s, faceInk, true, true);
+        }
+
+        // Sleep bubble
+        if (expr == SlimeExpr::SleepPuddle) {
+            float br = (6.0f + 3.5f * (0.5f + 0.5f * std::sin(timeSec * 2.1f))) * s;
+            Vec2 bc{mc.x + 6.0f * s, mc.y + 1.5f * s};
+            canvas.fillCircle(bc, br, ColorF::fromHex(0xE0F6FF, 0.55f));
+            canvas.strokeCircle(bc, br, 1.4f * s, ColorF{1, 1, 1, 0.92f});
+        }
+
+        canvas.popTransform();
     }
 
     // Elemental topper drawn crisp above apex
@@ -526,8 +582,8 @@ void SlimeTheme::renderCharacter(Canvas2D& canvas, float dpiScale) {
     float sx = 1.0f / std::sqrt(sy);
     float airLift = (chaseOut_.state == ChaseState::PounceAir) ? chaseOut_.airHeight : (-hopOffset_);
     drawSlimeBody(canvas, expr_, variantIndex_, pivot, scale_, sx, sy, shearSpring_.value,
-                  wobbleSpring_.value, spinAngle_, airLift, chaseOut_.shadowScale, chaseOut_.shadowAlpha,
-                  lookDir_, animTime_, dpiScale);
+                  wobbleSpring_.value, 0.0f, airLift, chaseOut_.shadowScale, chaseOut_.shadowAlpha,
+                  lookDir_, animTime_, dpiScale, &flip_, &twirl_);
     canvas.pushTransform();
     canvas.concatTransform(Mat2D::translate(pivot.x, pivot.y));
     particles_.render(canvas);

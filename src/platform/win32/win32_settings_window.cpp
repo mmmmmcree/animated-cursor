@@ -10,6 +10,7 @@ namespace ac::win32 {
 
 namespace {
 constexpr const wchar_t* kSettingsClass = L"AnimatedCursor.ImGuiSettings";
+constexpr const wchar_t* kSettingsTitle = L"AnimatedCursor 设置面板";
 
 double uiSteadySeconds() {
     using namespace std::chrono;
@@ -52,6 +53,7 @@ Win32SettingsWindow::~Win32SettingsWindow() {
 }
 
 void Win32SettingsWindow::destroyBackBuffer() {
+    if (memDc_ && oldBmp_) { SelectObject(memDc_, oldBmp_); oldBmp_ = nullptr; }
     if (dibBmp_) { DeleteObject(dibBmp_); dibBmp_ = nullptr; }
     if (memDc_) { DeleteDC(memDc_); memDc_ = nullptr; }
     dibBits_ = nullptr;
@@ -77,7 +79,7 @@ bool Win32SettingsWindow::ensureBackBuffer(int w, int h) {
         destroyBackBuffer();
         return false;
     }
-    SelectObject(memDc_, dibBmp_);
+    oldBmp_ = SelectObject(memDc_, dibBmp_);
     dibW_ = w;
     dibH_ = h;
     return true;
@@ -123,10 +125,21 @@ void Win32SettingsWindow::setGpuMode(gpu::IGpuDevice* gpuDevice, bool gpuEnabled
     if (gpuEnabled_ && gpuDevice_ && gpuDevice_->isAvailable()) {
         if (!gpuSurface_) {
             destroyBackBuffer();
+            panel_.invalidateRendererTextures();
             gpuSurface_ = gpuDevice_->createUiSurface(hwnd_);
+            if (gpuSurface_) {
+                hwndBoundToDxgi_ = true;
+            } else if (hwndBoundToDxgi_) {
+                recreateWindowPreservingRect();
+            }
         }
     } else {
+        const bool wasGpu = (gpuSurface_ != nullptr);
         gpuSurface_.reset();
+        if (wasGpu || hwndBoundToDxgi_) {
+            recreateWindowPreservingRect();
+            panel_.invalidateRendererTextures();
+        }
     }
     markInputDirty();
 }
@@ -149,13 +162,52 @@ bool Win32SettingsWindow::ensureWindow() {
     int sy = work.top + ((work.bottom - work.top) - winH) / 2;
 
     hwnd_ = CreateWindowExW(
-        0, kSettingsClass, L"AnimatedCursor 设置面板 (Dear ImGui)",
+        0, kSettingsClass, kSettingsTitle,
         WS_OVERLAPPEDWINDOW, sx, sy, winW, winH,
         nullptr, nullptr, instance_, this);
     if (!hwnd_) return false;
+    hwndBoundToDxgi_ = false;
     lastMonitor_ = mon;
     lastDpi_ = dpi;
     return true;
+}
+
+bool Win32SettingsWindow::recreateWindowPreservingRect() {
+    if (!hwnd_) {
+        hwndBoundToDxgi_ = false;
+        return ensureWindow();
+    }
+    RECT wr{};
+    GetWindowRect(hwnd_, &wr);
+    const bool wasVisible = visible_;
+    DestroyWindow(hwnd_);
+    hwnd_ = nullptr;
+    hwndBoundToDxgi_ = false;
+    destroyBackBuffer();
+
+    const int winW = std::max(1, static_cast<int>(wr.right - wr.left));
+    const int winH = std::max(1, static_cast<int>(wr.bottom - wr.top));
+    hwnd_ = CreateWindowExW(
+        0, kSettingsClass, kSettingsTitle,
+        WS_OVERLAPPEDWINDOW, wr.left, wr.top, winW, winH,
+        nullptr, nullptr, instance_, this);
+    if (!hwnd_) return false;
+    if (wasVisible) {
+        ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+    }
+    return true;
+}
+
+void Win32SettingsWindow::presentCpuCanvas() {
+    const Canvas2D& c = panel_.canvas();
+    if (c.width() <= 0 || c.height() <= 0) return;
+    if (!ensureBackBuffer(c.width(), c.height())) return;
+    std::memcpy(dibBits_, c.data(), c.byteSize());
+    HDC hdc = GetDC(hwnd_);
+    if (hdc) {
+        BitBlt(hdc, 0, 0, c.width(), c.height(), memDc_, 0, 0, SRCCOPY);
+        ReleaseDC(hwnd_, hdc);
+    }
 }
 
 void Win32SettingsWindow::show() {
@@ -189,12 +241,23 @@ void Win32SettingsWindow::show() {
     if (gpuEnabled_ && gpuDevice_ && gpuDevice_->isAvailable()) {
         if (!gpuSurface_) {
             destroyBackBuffer();
+            panel_.invalidateRendererTextures();
             gpuSurface_ = gpuDevice_->createUiSurface(hwnd_);
+            if (gpuSurface_) {
+                hwndBoundToDxgi_ = true;
+            } else if (hwndBoundToDxgi_) {
+                recreateWindowPreservingRect();
+            }
         }
     } else {
         gpuSurface_.reset();
+        if (hwndBoundToDxgi_) {
+            recreateWindowPreservingRect();
+            panel_.invalidateRendererTextures();
+        }
     }
 
+    if (!hwnd_) return;
     ShowWindow(hwnd_, SW_SHOWNORMAL);
     SetForegroundWindow(hwnd_);
     visible_ = true;
@@ -219,12 +282,13 @@ void Win32SettingsWindow::toggle() {
 
 ui::SettingsActionFlags Win32SettingsWindow::updateAndPresent(AppController& ctrl, double dt) {
     ui::SettingsActionFlags flags{};
-    if (!hwnd_ || !visible_) return flags;
+    if (!hwnd_ || !visible_ || IsIconic(hwnd_)) return flags;
 
     RECT rc{};
-    GetClientRect(hwnd_, &rc);
-    int cw = std::max(480, static_cast<int>(rc.right - rc.left));
-    int ch = std::max(360, static_cast<int>(rc.bottom - rc.top));
+    if (!GetClientRect(hwnd_, &rc)) return flags;
+    const int cw = static_cast<int>(rc.right - rc.left);
+    const int ch = static_cast<int>(rc.bottom - rc.top);
+    if (cw <= 0 || ch <= 0) return flags;
     panel_.onResize(cw, ch);
 
     if (gpuSurface_) {
@@ -235,13 +299,32 @@ ui::SettingsActionFlags Win32SettingsWindow::updateAndPresent(AppController& ctr
             hide();
             return flags;
         }
+        if (!drawData) return flags;
         gpuSurface_->resize(cw, ch);
-        if (drawData) {
-            if (!gpuSurface_->renderImGui(drawData, &panel_.previewCanvas(),
-                                          ui::SettingsPanel::previewTextureId(), 0xFF1C1923u)) {
-                gpuSurface_.reset();
-            }
+        if (gpuSurface_->renderImGui(drawData, &panel_.previewCanvas(),
+                                     ui::SettingsPanel::previewTextureId(),
+                                     0xFF1C1923u, panel_.previewRevision())) {
+            hwndBoundToDxgi_ = true;
+            return flags;
         }
+        // Seamless CPU fallback: tear down swapchain, recreate non-DXGI HWND, re-register textures,
+        // and rebuild a fresh frame on CPU so baked ImDrawCmd texture IDs match ImguiSwRenderer!
+        gpuSurface_.reset();
+        if (!recreateWindowPreservingRect()) return flags;
+        panel_.invalidateRendererTextures();
+        auto cpuFlags = panel_.renderFrame(ctrl, 0.001);
+        flags.themeChanged |= cpuFlags.themeChanged;
+        flags.variantChanged |= cpuFlags.variantChanged;
+        flags.cosplayChanged |= cpuFlags.cosplayChanged;
+        flags.pointerModeChanged |= cpuFlags.pointerModeChanged;
+        flags.pointerSizeChanged |= cpuFlags.pointerSizeChanged;
+        flags.gpuModeToggled |= cpuFlags.gpuModeToggled;
+        flags.pauseToggled |= cpuFlags.pauseToggled;
+        flags.reloadedThemes |= cpuFlags.reloadedThemes;
+        flags.hotUpdateRequested |= cpuFlags.hotUpdateRequested;
+        flags.startupToggled |= cpuFlags.startupToggled;
+        flags.closeRequested |= cpuFlags.closeRequested;
+        presentCpuCanvas();
         return flags;
     }
 
@@ -252,15 +335,7 @@ ui::SettingsActionFlags Win32SettingsWindow::updateAndPresent(AppController& ctr
         return flags;
     }
 
-    const Canvas2D& c = panel_.canvas();
-    if (ensureBackBuffer(c.width(), c.height())) {
-        std::memcpy(dibBits_, c.data(), c.byteSize());
-        HDC hdc = GetDC(hwnd_);
-        if (hdc) {
-            BitBlt(hdc, 0, 0, c.width(), c.height(), memDc_, 0, 0, SRCCOPY);
-            ReleaseDC(hwnd_, hdc);
-        }
-    }
+    presentCpuCanvas();
     return flags;
 }
 
@@ -283,7 +358,15 @@ LRESULT Win32SettingsWindow::handleMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         markInputDirty();
         return 0;
     case WM_LBUTTONDOWN: SetCapture(hwnd); panel_.onMouseButton(0, true); markInputDirty(); return 0;
-    case WM_LBUTTONUP: ReleaseCapture(); panel_.onMouseButton(0, false); markInputDirty(); return 0;
+    case WM_LBUTTONUP:
+        if (GetCapture() == hwnd) ReleaseCapture();
+        panel_.onMouseButton(0, false);
+        markInputDirty();
+        return 0;
+    case WM_CAPTURECHANGED:
+        panel_.onMouseButton(0, false);
+        markInputDirty();
+        return 0;
     case WM_RBUTTONDOWN: panel_.onMouseButton(1, true); markInputDirty(); return 0;
     case WM_RBUTTONUP: panel_.onMouseButton(1, false); markInputDirty(); return 0;
     case WM_MBUTTONDOWN: panel_.onMouseButton(2, true); markInputDirty(); return 0;
@@ -292,6 +375,39 @@ LRESULT Win32SettingsWindow::handleMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         panel_.onMouseWheel(0.0f, static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA);
         markInputDirty();
         return 0;
+    case WM_MOUSEHWHEEL:
+        panel_.onMouseWheel(static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA, 0.0f);
+        markInputDirty();
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        markInputDirty();
+        return 0;
+    }
+    case WM_GETMINMAXINFO: {
+        auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+        if (mmi) {
+            UINT dpi = lastDpi_ > 0 ? lastDpi_ : 96;
+            RECT minRc{0, 0, 540, 460};
+            adjustRectForDpi(minRc, WS_OVERLAPPEDWINDOW, 0, dpi);
+            int minW = std::max(320, static_cast<int>(minRc.right - minRc.left));
+            int minH = std::max(280, static_cast<int>(minRc.bottom - minRc.top));
+            if (lastMonitor_) {
+                RECT work{};
+                UINT monDpi = dpi;
+                queryMonitorMetrics(lastMonitor_, work, monDpi);
+                minW = std::min(minW, std::max(320, static_cast<int>(work.right - work.left)));
+                minH = std::min(minH, std::max(280, static_cast<int>(work.bottom - work.top)));
+            }
+            mmi->ptMinTrackSize.x = minW;
+            mmi->ptMinTrackSize.y = minH;
+        }
+        return 0;
+    }
     case WM_SIZE:
         if (wp != SIZE_MINIMIZED) {
             panel_.onResize(LOWORD(lp), HIWORD(lp));

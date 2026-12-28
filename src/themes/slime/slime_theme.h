@@ -7,6 +7,7 @@
 #include "core/particle_system.h"
 #include "core/sdf_rig.h"
 #include "core/theme.h"
+#include "core/wheel_motion.h"
 
 namespace ac {
 
@@ -56,7 +57,9 @@ private:
     void drawSlimeBody(Canvas2D& canvas, SlimeExpr expr, int variant, Vec2 pivot,
                        float s, float sx, float sy, float shear, float wobble, float spin,
                        float airLift, float shadowScale, float shadowAlpha,
-                       Vec2 lookDir, float timeSec, float dpiScale) const;
+                       Vec2 lookDir, float timeSec, float dpiScale,
+                       const WheelAxisAnimator* flip = nullptr,
+                       const WheelAxisAnimator* twirl = nullptr) const;
 
     int variantIndex_ = 0; // 0=Sakura, 1=Rimuru Hydro, 2=Matcha Sprout
     float scale_ = 1.0f;
@@ -76,15 +79,15 @@ private:
     float animTime_ = 0.0f;
     float hopPhase_ = 0.0f;
     float hopOffset_ = 0.0f;
-    float spinAngle_ = 0.0f;
     float speed_ = 0.0f;
     Vec2 lookDir_{};
     SlimeExpr expr_ = SlimeExpr::Normal;
     double happyUntil_ = -10.0;
     double petUntil_ = -10.0;
     double dizzyUntil_ = -10.0;
-    double spinStart_ = -10.0;
     float sleepBubble_ = 0.0f;
+    WheelAxisAnimator flip_;
+    WheelAxisAnimator twirl_;
 
     GestureTracker gesture_;
     double gestureCooldown_ = -10.0;

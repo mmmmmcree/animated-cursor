@@ -33,12 +33,16 @@ private:
 struct AppConfig {
     std::string themeId = "anya";
     int variantIndex = 0;
+    std::string cosplayOutfit;
+    std::string cosplayHeadwear;
+    std::string cosplayAppendage;
+    BodyType bodyType = BodyType::Chibi;
     float sizeScale = 1.0f;
     float chaseSpeed = 1.0f;
     float pointerScale = 1.0f;
     float offsetX = 0.0f;
     float offsetY = 0.0f;
-    PointerMode pointerMode = PointerMode::AccentDot;
+    PointerMode pointerMode = PointerMode::MiniArrow;
     FollowMode followMode = FollowMode::Chase;
     int targetFps = 120;
     bool gpuRendering = true;

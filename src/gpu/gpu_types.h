@@ -51,6 +51,8 @@ struct GpuVolumetricSpriteCmd {
     float rimStrength = 1.0f;
     float groundAo = 1.0f;
     float flipSignX = 1.0f;
+    float bodyMode = 0.0f;
+    float bodyWidthPad = 1.0f;
     float rimR = 1.0f, rimG = 0.98f, rimB = 0.95f;
 
     bool useRowWarp = false;
