@@ -47,6 +47,7 @@ public:
     void update(double dt);
     void render(Canvas2D& canvas) const;
     bool hasAlive() const { return aliveCount_ > 0; }
+    const std::array<Particle, kMaxParticles>& particles() const { return pool_; }
 
     void burstSparkles(Vec2 origin, int count, float speed, float size, ColorF color);
     void spawnHeart(Vec2 origin, Vec2 vel, float size, ColorF color);

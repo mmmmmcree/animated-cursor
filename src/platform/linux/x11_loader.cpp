@@ -55,6 +55,7 @@ bool X11Api::load() {
     bindSym(libX11, "XFreePixmap", XFreePixmap);
     bindSym(libX11, "XCreatePixmapCursor", XCreatePixmapCursor);
     bindSym(libX11, "XFreeCursor", XFreeCursor);
+    bindSym(libX11, "XFree", XFree);
     bindSym(libX11, "XDefineCursor", XDefineCursor);
     bindSym(libX11, "XUndefineCursor", XUndefineCursor);
     bindSym(libX11, "XStoreName", XStoreName);
@@ -67,6 +68,7 @@ bool X11Api::load() {
         bindSym(libXfixes, "XFixesCreateRegion", XFixesCreateRegion);
         bindSym(libXfixes, "XFixesDestroyRegion", XFixesDestroyRegion);
         bindSym(libXfixes, "XFixesSetWindowShapeRegion", XFixesSetWindowShapeRegion);
+        bindSym(libXfixes, "XFixesGetCursorImage", XFixesGetCursorImage);
     }
 
     return hasCoreX11();

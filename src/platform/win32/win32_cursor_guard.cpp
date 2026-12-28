@@ -1,6 +1,7 @@
 #include "win32_cursor_guard.h"
 
 #include "core/canvas2d.h"
+#include <shellscalingapi.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -23,6 +24,7 @@ CursorSemantic idToSemantic(int id) {
     case 32513: return CursorSemantic::IBeam;
     case 32514: return CursorSemantic::Wait;
     case 32515: return CursorSemantic::Cross;
+    case 32516: return CursorSemantic::Arrow;
     case 32642:
     case 32643:
     case 32644:
@@ -67,6 +69,23 @@ Win32CursorGuard::~Win32CursorGuard() {
 }
 
 bool Win32CursorGuard::init(bool enableWatchdog) {
+    POINT pt{};
+    GetCursorPos(&pt);
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+    RectI rect{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    float dpiScale = 1.0f;
+    if (mon) {
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(mon, &mi)) {
+            rect = {mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom};
+        }
+        UINT dx = 96, dy = 96;
+        if (SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) && dx > 0) {
+            dpiScale = static_cast<float>(dx) / 96.0f;
+        }
+    }
+    setDisplayMetrics(rect, dpiScale);
     refreshSystemCursorMap();
     rebuildCursors();
     if (!enableWatchdog) return true;
@@ -105,22 +124,43 @@ void Win32CursorGuard::refreshSystemCursorMap() {
     semanticMap_.clear();
     for (int id : kStandardCursorIds) {
         HCURSOR h = static_cast<HCURSOR>(LoadImageW(nullptr, MAKEINTRESOURCEW(id), IMAGE_CURSOR, 0, 0, LR_SHARED));
-        if (h) semanticMap_[h] = idToSemantic(id);
+        if (h) semanticMap_.emplace(h, idToSemantic(id));
+    }
+}
+
+void Win32CursorGuard::queryCursorStatus(CursorSemantic& outSemantic, bool& outRawVisible, bool& outSuppressed) const {
+    outSemantic = CursorSemantic::Unknown;
+    outRawVisible = false;
+    outSuppressed = false;
+    CURSORINFO ci{};
+    ci.cbSize = sizeof(ci);
+    if (!GetCursorInfo(&ci)) return;
+    constexpr DWORD kCursorSuppressed = 0x00000002u;
+    outSuppressed = (ci.flags & kCursorSuppressed) != 0;
+    outRawVisible = ((ci.flags & CURSOR_SHOWING) != 0) && !outSuppressed && (ci.hCursor != nullptr);
+    if (currentAppliedState_ != 3 && outRawVisible) {
+        auto it = semanticMap_.find(ci.hCursor);
+        if (it != semanticMap_.end()) outSemantic = it->second;
     }
 }
 
 CursorSemantic Win32CursorGuard::detectSemanticCursor() const {
-    if (systemCursorsCustomized_) return CursorSemantic::Unknown;
-    CURSORINFO ci{};
-    ci.cbSize = sizeof(ci);
-    if (!GetCursorInfo(&ci) || !(ci.flags & CURSOR_SHOWING) || !ci.hCursor) return CursorSemantic::Unknown;
-    auto it = semanticMap_.find(ci.hCursor);
-    return (it != semanticMap_.end()) ? it->second : CursorSemantic::Unknown;
+    CursorSemantic sem = CursorSemantic::Unknown;
+    bool vis = false, sup = false;
+    queryCursorStatus(sem, vis, sup);
+    return sem;
+}
+
+bool Win32CursorGuard::isSystemCursorVisible() const {
+    CursorSemantic sem = CursorSemantic::Unknown;
+    bool vis = false, sup = false;
+    queryCursorStatus(sem, vis, sup);
+    return vis;
 }
 
 void Win32CursorGuard::destroyCursors() {
-    if (dotCursor_) { DestroyCursor(dotCursor_); dotCursor_ = nullptr; }
-    if (arrowCursor_) { DestroyCursor(arrowCursor_); arrowCursor_ = nullptr; }
+    for (auto& c : dotCursors_) { if (c) { DestroyCursor(c); c = nullptr; } }
+    for (auto& c : arrowCursors_) { if (c) { DestroyCursor(c); c = nullptr; } }
     if (blankCursor_) { DestroyCursor(blankCursor_); blankCursor_ = nullptr; }
 }
 
@@ -160,8 +200,59 @@ HCURSOR Win32CursorGuard::makeCursorFromPixels(int size, int hotX, int hotY, con
     return c;
 }
 
+void Win32CursorGuard::setPointerScale(float scale) {
+    float next = clampf(scale, 0.5f, 2.5f);
+    if (std::abs(next - pointerScale_) <= 0.005f) return;
+    pointerScale_ = next;
+    setDisplayMetrics(lastMonitorRect_, lastDpiScale_);
+}
+
+void Win32CursorGuard::setDisplayMetrics(const RectI& monitorRect, float dpiScale) {
+    lastMonitorRect_ = monitorRect;
+    lastDpiScale_ = dpiScale;
+    using FnGetSysMetricsForDpi = int(WINAPI*)(int, UINT);
+    static FnGetSysMetricsForDpi fnSysMetricsDpi = []() -> FnGetSysMetricsForDpi {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        return u32 ? reinterpret_cast<FnGetSysMetricsForDpi>(GetProcAddress(u32, "GetSystemMetricsForDpi")) : nullptr;
+    }();
+    UINT dpi = std::clamp(static_cast<UINT>(std::round(dpiScale * 96.0f)), 72u, 384u);
+    int osMetric = fnSysMetricsDpi
+        ? fnSysMetricsDpi(SM_CXCURSOR, dpi)
+        : static_cast<int>(std::round(GetSystemMetrics(SM_CXCURSOR) * dpiScale));
+
+    int baseLogical = 32;
+    DWORD baseSize = 0;
+    DWORD cb = sizeof(baseSize);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Cursors", L"CursorBaseSize",
+                     RRF_RT_REG_DWORD, nullptr, &baseSize, &cb) == ERROR_SUCCESS) {
+        if (baseSize >= 24 && baseSize <= 128) {
+            baseLogical = static_cast<int>(baseSize);
+            osMetric = std::max(osMetric, baseLogical);
+        }
+    }
+    nativeCursorLogicalPx_ = baseLogical;
+
+    int nextSize = computeRecommendedCursorSize(
+        monitorRect.right - monitorRect.left,
+        monitorRect.bottom - monitorRect.top,
+        dpiScale,
+        osMetric,
+        pointerScale_);
+    if (nextSize != cursorSize_) {
+        cursorSize_ = nextSize;
+        if (initializedCursors_) {
+            rebuildCursors();
+            if (currentAppliedState_ == 1 || currentAppliedState_ == 2) {
+                int prev = currentAppliedState_;
+                currentAppliedState_ = -1;
+                applyPointerMode(prev == 1 ? PointerMode::AccentDot : PointerMode::MiniArrow, false);
+            }
+        }
+    }
+}
+
 HCURSOR Win32CursorGuard::makeBlankCursor() const {
-    int n = std::max(32, GetSystemMetrics(SM_CXCURSOR));
+    int n = std::max(24, cursorSize_);
     std::vector<uint8_t> andMask(static_cast<size_t>((n + 7) / 8) * n, 0xFF);
     std::vector<uint8_t> xorMask(static_cast<size_t>((n + 7) / 8) * n, 0x00);
     return CreateCursor(GetModuleHandleW(nullptr), 0, 0, n, n, andMask.data(), xorMask.data());
@@ -169,13 +260,16 @@ HCURSOR Win32CursorGuard::makeBlankCursor() const {
 
 void Win32CursorGuard::rebuildCursors() {
     destroyCursors();
-    int n = std::max(32, GetSystemMetrics(SM_CXCURSOR));
-    auto dotPx = Canvas2D::renderAccentDotPixels(n, accent_);
-    auto arrowPx = Canvas2D::renderMiniArrowPixels(n, accent_);
-    dotCursor_ = makeCursorFromPixels(n, n / 2, n / 2, dotPx);
-    int tip = std::max(0, static_cast<int>(std::round(n / 32.0f)));
-    arrowCursor_ = makeCursorFromPixels(n, tip, tip, arrowPx);
+    int n = std::max(24, cursorSize_);
+    for (size_t i = 0; i < kSlotCount; ++i) {
+        auto slot = static_cast<SystemCursorSlot>(i);
+        CursorSprite dotSpr = renderSemanticCursorSprite(slot, PointerMode::AccentDot, n, accent_);
+        dotCursors_[i] = makeCursorFromPixels(dotSpr.size, dotSpr.hotX, dotSpr.hotY, dotSpr.pbgra);
+        CursorSprite arrSpr = renderSemanticCursorSprite(slot, PointerMode::MiniArrow, n, accent_);
+        arrowCursors_[i] = makeCursorFromPixels(arrSpr.size, arrSpr.hotX, arrSpr.hotY, arrSpr.pbgra);
+    }
     blankCursor_ = makeBlankCursor();
+    initializedCursors_ = true;
 }
 
 void Win32CursorGuard::setAccentColor(ColorF color) {
@@ -198,16 +292,19 @@ void Win32CursorGuard::applyPointerMode(PointerMode mode, bool hideTemporarilyFo
     if (target == currentAppliedState_) return;
     if (target == 0) { restore(); return; }
 
-    HCURSOR src = (target == 1) ? dotCursor_ : (target == 2) ? arrowCursor_ : blankCursor_;
-    if (!src) return;
     if (activeEvent_) SetEvent(activeEvent_);
     systemCursorsCustomized_ = true;
     currentAppliedState_ = target;
 
-    for (int id : kStandardCursorIds) {
+    for (size_t i = 0; i < kSlotCount; ++i) {
+        HCURSOR src = (target == 1) ? dotCursors_[i] : (target == 2) ? arrowCursors_[i] : blankCursor_;
+        if (!src) continue;
         HCURSOR copy = CopyCursor(src);
-        if (copy) SetSystemCursor(copy, static_cast<DWORD>(id));
+        if (copy && !SetSystemCursor(copy, static_cast<DWORD>(kStandardCursorIds[i]))) {
+            DestroyCursor(copy);
+        }
     }
+    refreshSystemCursorMap();
 }
 
 void Win32CursorGuard::restore() {

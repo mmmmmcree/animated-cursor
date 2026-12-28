@@ -1,21 +1,27 @@
 #include "platform/platform.h"
 
 #include "core/app_controller.h"
+#include "core/cursor_visibility.h"
 #include "core/math_utils.h"
+#include "gpu/gpu_device.h"
 #include "themes/register_themes.h"
 #include "win32_cursor_guard.h"
 #include "win32_overlay.h"
 #include "win32_settings_window.h"
 
 #include <windows.h>
+#include <dwmapi.h>
+#include <mmsystem.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <iostream>
 
 namespace ac::platform {
 
@@ -45,25 +51,129 @@ double steadySeconds() {
     return duration<double>(steady_clock::now() - start).count();
 }
 
+double queryMonitorRefreshHz(HMONITOR mon) {
+    DWM_TIMING_INFO dti{};
+    dti.cbSize = sizeof(dti);
+    if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &dti)) &&
+        dti.rateRefresh.uiDenominator > 0 && dti.rateRefresh.uiNumerator > 0) {
+        double hz = static_cast<double>(dti.rateRefresh.uiNumerator) / static_cast<double>(dti.rateRefresh.uiDenominator);
+        if (hz >= 30.0 && hz <= 360.0) return hz;
+    }
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+        DEVMODEW dm{};
+        dm.dmSize = sizeof(dm);
+        if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency >= 30) {
+            return static_cast<double>(dm.dmDisplayFrequency);
+        }
+    }
+    return 60.0;
+}
+
+bool isForegroundFullscreenOrBusy(HWND selfHwnd) {
+    QUERY_USER_NOTIFICATION_STATE quns = QUNS_ACCEPTS_NOTIFICATIONS;
+    if (SUCCEEDED(SHQueryUserNotificationState(&quns))) {
+        if (quns == QUNS_RUNNING_D3D_FULL_SCREEN ||
+            quns == QUNS_PRESENTATION_MODE ||
+            quns == QUNS_BUSY) {
+            return true;
+        }
+    }
+
+    // Strict ClipCursor confinement (e.g. FPS mouse-look games).
+    RECT clip{};
+    if (GetClipCursor(&clip)) {
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if (vw > 0 && vh > 0) {
+            bool confined = (clip.left > vx + 4 || clip.top > vy + 4 ||
+                             clip.right < vx + vw - 4 || clip.bottom < vy + vh - 4);
+            if (confined && (clip.right - clip.left) < vw - 16 && (clip.bottom - clip.top) < vh - 16) {
+                return true;
+            }
+        }
+    }
+
+    // Borderless fullscreen window covering entire monitor (excluding desktop/shell & self).
+    HWND fg = GetForegroundWindow();
+    if (!fg || fg == selfHwnd || IsIconic(fg) || !IsWindowVisible(fg)) return false;
+    wchar_t cls[64]{};
+    GetClassNameW(fg, cls, ARRAYSIZE(cls));
+    if (wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0 || wcscmp(cls, L"Shell_TrayWnd") == 0) {
+        return false;
+    }
+    LONG_PTR style = GetWindowLongPtrW(fg, GWL_STYLE);
+    if ((style & WS_CAPTION) != 0) return false;
+    RECT wr{};
+    if (!GetWindowRect(fg, &wr)) return false;
+    HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+        const RECT& mr = mi.rcMonitor;
+        if (wr.left <= mr.left && wr.top <= mr.top && wr.right >= mr.right && wr.bottom >= mr.bottom) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void disableBackgroundTimerThrottling() {
+    struct PowerThrottlingState {
+        ULONG Version;
+        ULONG ControlMask;
+        ULONG StateMask;
+    };
+    using FnSetProcInfo = BOOL(WINAPI*)(HANDLE, PROCESS_INFORMATION_CLASS, LPVOID, DWORD);
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    if (!k32) return;
+    auto fn = reinterpret_cast<FnSetProcInfo>(GetProcAddress(k32, "SetProcessInformation"));
+    if (!fn) return;
+    constexpr ULONG kIgnoreTimerRes = 0x4u;
+    PowerThrottlingState pts{1u, kIgnoreTimerRes, 0u};
+    fn(GetCurrentProcess(), ProcessPowerThrottling, &pts, sizeof(pts));
+}
+
 constexpr UINT kTrayMsg = WM_APP + 10;
 constexpr int kHotkeyPause = 1001;
 constexpr int kHotkeySettings = 1002;
 constexpr const wchar_t* kHostClass = L"AnimatedCursor.Win32Host";
+constexpr const wchar_t* kOverlayClass = L"AnimatedCursor.Win32Overlay";
+
+LRESULT CALLBACK overlayWndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATEANDEAT;
+    if (msg == WM_ERASEBKGND) return 1;
+    return DefWindowProcW(w, msg, wp, lp);
+}
 constexpr UINT kCmdOpenSettings = 900;
 constexpr UINT kCmdThemeBase = 1000;
 constexpr UINT kCmdVariantBase = 2000;
 constexpr UINT kCmdSizeSmall = 3001;
 constexpr UINT kCmdSizeMedium = 3002;
 constexpr UINT kCmdSizeLarge = 3003;
+constexpr UINT kCmdSpeedSlow = 3011;
+constexpr UINT kCmdSpeedNormal = 3012;
+constexpr UINT kCmdSpeedFast = 3013;
+constexpr UINT kCmdSpeedTurbo = 3014;
+constexpr UINT kCmdFollowChase = 3021;
+constexpr UINT kCmdFollowDirect = 3022;
 constexpr UINT kCmdPtrDot = 3101;
 constexpr UINT kCmdPtrArrow = 3102;
 constexpr UINT kCmdPtrSystem = 3103;
 constexpr UINT kCmdFps60 = 3201;
 constexpr UINT kCmdFps120 = 3202;
+constexpr UINT kCmdGpuRender = 3205;
 constexpr UINT kCmdStripBadge = 3301;
 constexpr UINT kCmdReload = 3302;
 constexpr UINT kCmdPause = 3303;
 constexpr UINT kCmdExit = 3304;
+constexpr UINT kCmdStartup = 3305;
+constexpr UINT kCmdHotReload = 3306;
+constexpr UINT kCmdHotUpdate = 3307;
 
 struct Win32InputState {
     HMONITOR monitor = nullptr;
@@ -85,10 +195,24 @@ struct Win32InputState {
     int shakeDir = 0, shakeTurns = 0;
     double lastTurnTime = -10.0, lastShakeTime = -10.0;
     bool pendingShake = false;
+    DWORD lastMouseMoveTick = GetTickCount();
+    DWORD lastMouseClickTick = GetTickCount() - 1000;
+    CursorVisibilityFilter visFilter;
+    CursorSemantic lastValidSemantic = CursorSemantic::Arrow;
+    struct PosSample { double t = 0.0; Vec2 pos{}; };
+    std::array<PosSample, 8> posHist{};
+    size_t posHistCount = 0;
+    size_t posHistHead = 0;
+    double lastSemanticQuerySec = -1.0;
+    double monitorHz = 60.0;
 
     void reset() {
         leftHeld = dragging = pendingDrop = pendingL = pendingR = pendingM = pendingShake = false;
         pendingWheel = 0;
+        visFilter.reset();
+        posHistCount = 0;
+        posHistHead = 0;
+        lastSemanticQuerySec = -1.0;
     }
 
     void handleRaw(HRAWINPUT h, double nowSec, bool& dirty) {
@@ -99,7 +223,9 @@ struct Win32InputState {
         const auto& m = ri.data.mouse;
         USHORT f = m.usButtonFlags;
         if (!f && !m.lLastX && !m.lLastY) return;
+        DWORD tick = GetTickCount();
         dirty = true;
+        if (m.lLastX || m.lLastY) lastMouseMoveTick = tick;
         if (f & RI_MOUSE_LEFT_BUTTON_DOWN) {
             POINT p{}; GetCursorPos(&p);
             dragStart = {static_cast<float>(p.x), static_cast<float>(p.y)};
@@ -108,19 +234,23 @@ struct Win32InputState {
             clickCombo = (nowSec - lastClickTime < 0.45) ? (clickCombo + 1) : 1;
             lastClickTime = nowSec;
             lastMoveTime = nowSec;
+            lastMouseClickTick = tick;
+            lastMouseMoveTick = tick;
         }
         if (f & RI_MOUSE_LEFT_BUTTON_UP) {
             if (dragging) { dragging = false; pendingDrop = true; dropTime = nowSec; }
             leftHeld = false;
             lastMoveTime = nowSec;
+            lastMouseClickTick = tick;
         }
-        if (f & RI_MOUSE_RIGHT_BUTTON_DOWN) { pendingR = true; lastMoveTime = nowSec; }
-        if (f & RI_MOUSE_MIDDLE_BUTTON_DOWN) { pendingM = true; lastMoveTime = nowSec; }
-        if (f & RI_MOUSE_WHEEL) { pendingWheel += static_cast<SHORT>(m.usButtonData); lastMoveTime = nowSec; }
+        if (f & RI_MOUSE_RIGHT_BUTTON_DOWN) { pendingR = true; lastMoveTime = nowSec; lastMouseClickTick = tick; }
+        if (f & RI_MOUSE_MIDDLE_BUTTON_DOWN) { pendingM = true; lastMoveTime = nowSec; lastMouseClickTick = tick; }
+        if (f & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)) { pendingWheel += static_cast<SHORT>(m.usButtonData); lastMoveTime = nowSec; lastMouseMoveTick = tick; }
     }
 
-    InputSnapshot snapshot(double nowSec, double dt, const win32::Win32CursorGuard& guard, bool& outMonChanged) {
+    InputSnapshot snapshot(double nowSec, double dt, HWND selfHwnd, const win32::Win32CursorGuard& guard, bool& outMonChanged) {
         outMonChanged = false;
+        DWORD nowTick = GetTickCount();
         POINT pt{}; GetCursorPos(&pt);
         HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
         if (mon != monitor) {
@@ -132,17 +262,35 @@ struct Win32InputState {
             }
             UINT dx = 96, dy = 96;
             dpiScale = SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) ? (dx / 96.0f) : 1.0f;
+            monitorHz = queryMonitorRefreshHz(mon);
         }
 
         Vec2 cur{static_cast<float>(pt.x), static_cast<float>(pt.y)};
         if (!hasLastPos) { lastPos = cur; hasLastPos = true; lastMoveTime = nowSec; }
         Vec2 delta = cur - lastPos;
         lastPos = cur;
-        float fdt = clampf(static_cast<float>(dt), 0.001f, 0.1f);
-        smoothedVel = lerp2(smoothedVel, delta / fdt, expSmoothing(18.0f, dt));
+
+        // Windowed 22ms timestamped ring buffer for cleaner cursor velocity estimate.
+        posHist[posHistHead] = PosSample{nowSec, cur};
+        posHistHead = (posHistHead + 1) % posHist.size();
+        posHistCount = std::min(posHistCount + 1, posHist.size());
+        Vec2 velEst{};
+        for (size_t i = 0; i < posHistCount; ++i) {
+            size_t idx = (posHistHead + posHist.size() - 1 - i) % posHist.size();
+            double age = nowSec - posHist[idx].t;
+            if (age >= 0.018 && age <= 0.060) {
+                velEst = (cur - posHist[idx].pos) / static_cast<float>(age);
+                break;
+            }
+        }
+        if (velEst.x == 0.0f && velEst.y == 0.0f && dt > 0.0005) {
+            velEst = delta / clampf(static_cast<float>(dt), 0.001f, 0.1f);
+        }
+        smoothedVel = lerp2(smoothedVel, velEst, expSmoothing(18.0f, dt));
 
         if (std::abs(delta.x) > 0.1f || std::abs(delta.y) > 0.1f) {
             lastMoveTime = nowSec;
+            lastMouseMoveTick = nowTick;
             if (!dragging && std::abs(delta.x) > 6.0f * dpiScale) {
                 int dir = delta.x > 0 ? 1 : -1;
                 if (dir != shakeDir) {
@@ -164,6 +312,36 @@ struct Win32InputState {
             lastMoveTime = nowSec;
         }
 
+        // Single GetCursorInfo call + English-typing vanish filter.
+        CursorSemantic rawSem = lastValidSemantic;
+        bool rawVisible = true;
+        bool suppressed = false;
+        guard.queryCursorStatus(rawSem, rawVisible, suppressed);
+        if (rawVisible) {
+            if (nowSec - lastSemanticQuerySec >= 0.033 || lastSemanticQuerySec < 0.0) {
+                lastValidSemantic = rawSem;
+                lastSemanticQuerySec = nowSec;
+            }
+        }
+
+        CursorVisibilitySample vs{};
+        vs.rawCursorVisible = rawVisible;
+        vs.cursorSuppressed = suppressed;
+        if (!rawVisible && !suppressed) {
+            vs.foregroundFullscreenOrBusy = isForegroundFullscreenOrBusy(selfHwnd);
+            LASTINPUTINFO lii{sizeof(lii), 0};
+            if (GetLastInputInfo(&lii)) {
+                int32_t kbAfterMouse = static_cast<int32_t>(lii.dwTime - lastMouseMoveTick);
+                int32_t sinceLastInput = static_cast<int32_t>(nowTick - lii.dwTime);
+                int32_t sinceClick = static_cast<int32_t>(nowTick - lastMouseClickTick);
+                int32_t sinceMove = static_cast<int32_t>(nowTick - lastMouseMoveTick);
+                vs.recentNonMouseInput = (sinceLastInput >= 0 && sinceLastInput <= 350) &&
+                    (kbAfterMouse > 0 || (kbAfterMouse >= -16 && sinceClick > 150 && sinceMove > 30));
+            }
+        }
+        bool effVisible = visFilter.evaluate(vs);
+        CursorSemantic effSemantic = visFilter.isHiddenByTyping() ? lastValidSemantic : (rawVisible ? lastValidSemantic : CursorSemantic::Unknown);
+
         InputSnapshot s{};
         s.cursorPos = cur; s.delta = delta; s.velocity = smoothedVel; s.speed = length2(smoothedVel);
         s.monitorRect = monRect; s.dpiScale = dpiScale; s.time = nowSec;
@@ -172,7 +350,8 @@ struct Win32InputState {
         s.dragReleasedJustNow = pendingDrop; s.dragReleaseTime = dropTime;
         s.leftClicked = pendingL; s.rightClicked = pendingR; s.middleClicked = pendingM;
         s.clickCombo = clickCombo; s.wheelDelta = pendingWheel; s.shakeTriggered = pendingShake;
-        s.semanticCursor = guard.detectSemanticCursor();
+        s.systemCursorVisible = effVisible;
+        s.semanticCursor = effSemantic;
 
         pendingDrop = pendingL = pendingR = pendingM = pendingShake = false;
         pendingWheel = 0;
@@ -182,6 +361,7 @@ struct Win32InputState {
 
 struct Win32App {
     AppController ctrl;
+    std::unique_ptr<gpu::IGpuDevice> gpuDevice;
     win32::Win32Overlay charOverlay;
     win32::Win32Overlay propOverlay;
     win32::Win32CursorGuard guard;
@@ -194,18 +374,50 @@ struct Win32App {
     UINT taskbarMsg = RegisterWindowMessageW(L"TaskbarCreated");
     bool dirty = true;
     bool quit = false;
+    bool highResTimerActive = false;
+    std::string lastTrayThemeId;
     double lastTopmost = 0.0;
 
+    void applyGpuMode(bool wantGpu) {
+        if (wantGpu) {
+            if (!gpuDevice) {
+                gpuDevice = gpu::createPlatformGpuDevice();
+            }
+            bool charOk = charOverlay.setGpuMode(gpuDevice.get(), gpuDevice && gpuDevice->isAvailable());
+            propOverlay.setGpuMode(gpuDevice.get(), charOk);
+            settingsWin.setGpuMode(gpuDevice.get(), charOk);
+            ctrl.setGpuBackendActive(charOk, (charOk && gpuDevice) ? gpuDevice->backendName() : "CPU");
+            if (!charOk) gpuDevice.reset();
+        } else {
+            charOverlay.setGpuMode(nullptr, false);
+            propOverlay.setGpuMode(nullptr, false);
+            settingsWin.setGpuMode(nullptr, false);
+            gpuDevice.reset();
+            ctrl.setGpuBackendActive(false, "CPU");
+        }
+        dirty = true;
+    }
+
+    void setTimerPeriodActive(bool active) {
+        if (active == highResTimerActive) return;
+        if (active) timeBeginPeriod(1);
+        else timeEndPeriod(1);
+        highResTimerActive = active;
+    }
+
     void refreshIconAndTip(double fps = 0.0) {
-        HICON ico = win32::Win32CursorGuard::createThemedTrayIcon(ctrl.activeMeta().accentColor);
-        if (ico) {
-            if (trayIcon) DestroyIcon(trayIcon);
-            trayIcon = ico;
-            tray.hIcon = trayIcon;
+        (void)fps;
+        if (lastTrayThemeId != ctrl.activeMeta().id) {
+            HICON ico = win32::Win32CursorGuard::createThemedTrayIcon(ctrl.activeMeta().accentColor);
+            if (ico) {
+                if (trayIcon) DestroyIcon(trayIcon);
+                trayIcon = ico;
+                tray.hIcon = trayIcon;
+            }
+            lastTrayThemeId = ctrl.activeMeta().id;
         }
         std::wstring name = utf8ToWideLocal(ctrl.activeMeta().displayName);
         if (ctrl.config().paused) swprintf_s(tray.szTip, L"AnimatedCursor · %s · 已暂停", name.c_str());
-        else if (fps > 0.1) swprintf_s(tray.szTip, L"AnimatedCursor · %s · %.0f FPS", name.c_str(), fps);
         else swprintf_s(tray.szTip, L"AnimatedCursor · %s", name.c_str());
         tray.szTip[ARRAYSIZE(tray.szTip) - 1] = L'\0';
         if (tray.hWnd) Shell_NotifyIconW(NIM_MODIFY, &tray);
@@ -255,6 +467,18 @@ struct Win32App {
         add(sSub, kCmdSizeLarge, L"大 (135%)", std::abs(ctrl.config().sizeScale - 1.35f) < 0.05f);
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sSub), L"角色尺寸");
 
+        HMENU fmSub = CreatePopupMenu();
+        add(fmSub, kCmdFollowChase, L"物理追逐模式 (加速/跳扑)", ctrl.config().followMode == FollowMode::Chase);
+        add(fmSub, kCmdFollowDirect, L"跟手模式 (1:1 紧随不脱离)", ctrl.config().followMode == FollowMode::Direct);
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(fmSub), L"跟随模式");
+
+        HMENU spSub = CreatePopupMenu();
+        add(spSub, kCmdSpeedSlow, L"悠闲 0.6x · 约1.5s", std::abs(ctrl.config().chaseSpeed - 0.60f) < 0.08f);
+        add(spSub, kCmdSpeedNormal, L"标准 1.0x · 约0.9s", std::abs(ctrl.config().chaseSpeed - 1.00f) < 0.08f);
+        add(spSub, kCmdSpeedFast, L"敏捷 1.5x · 约0.6s", std::abs(ctrl.config().chaseSpeed - 1.50f) < 0.08f);
+        add(spSub, kCmdSpeedTurbo, L"极速 2.0x · 约0.45s", std::abs(ctrl.config().chaseSpeed - 2.00f) < 0.08f);
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(spSub), L"追踪速度");
+
         HMENU pSub = CreatePopupMenu();
         add(pSub, kCmdPtrDot, L"主题光点指针 (推荐)", ctrl.config().pointerMode == PointerMode::AccentDot);
         add(pSub, kCmdPtrArrow, L"迷你主题箭头", ctrl.config().pointerMode == PointerMode::MiniArrow);
@@ -265,12 +489,21 @@ struct Win32App {
         add(fSub, kCmdFps60, L"60 FPS (节能)", ctrl.config().targetFps <= 60);
         add(fSub, kCmdFps120, L"120 FPS (极致丝滑)", ctrl.config().targetFps > 60);
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(fSub), L"刷新率上限");
+        add(menu, kCmdGpuRender,
+            ctrl.gpuBackendActive() ? L"GPU 硬件加速渲染 (D3D12 运行中)" : L"GPU 硬件加速渲染 (推荐)",
+            ctrl.config().gpuRendering);
 
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         if (ctrl.activeMeta().supportsCornerStripToggle) {
             add(menu, kCmdStripBadge, L"自动去除原光标角标", ctrl.config().stripCornerBadge);
         }
         add(menu, kCmdReload, L"重新加载主题目录");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        StartupStatus ss = queryStartupStatus();
+        StagedUpdateInfo upd = detectStagedUpdate();
+        add(menu, kCmdStartup, L"开机自启服务", ss.enabled);
+        add(menu, kCmdHotReload, L"自动热重载主题与配置", ctrl.config().hotReload);
+        add(menu, kCmdHotUpdate, upd.available ? L"发现新版 · 一键热更新" : L"热重启程序");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         add(menu, kCmdPause, ctrl.config().paused ? L"恢复动画光标 (Ctrl+Alt+P)" : L"暂停并恢复系统指针 (Ctrl+Alt+P)");
         add(menu, kCmdExit, L"退出");
@@ -285,6 +518,7 @@ struct Win32App {
             settingsWin.show();
         } else if (cmd >= kCmdThemeBase && cmd < kCmdThemeBase + entries.size()) {
             ctrl.activateTheme(entries[cmd - kCmdThemeBase].meta.id, 0);
+            if (gpuDevice) gpuDevice->trimUnusedTextures();
             guard.setAccentColor(ctrl.activeMeta().accentColor);
             if (!ctrl.config().paused) guard.applyPointerMode(ctrl.config().pointerMode, false);
             input.monitor = nullptr;
@@ -292,9 +526,16 @@ struct Win32App {
             dirty = true;
         } else if (cmd >= kCmdVariantBase && cmd < kCmdVariantBase + ctrl.activeMeta().variants.size()) {
             ctrl.setVariant(static_cast<int>(cmd - kCmdVariantBase));
+            if (gpuDevice) gpuDevice->trimUnusedTextures();
             dirty = true;
         } else if (cmd == kCmdSizeSmall || cmd == kCmdSizeMedium || cmd == kCmdSizeLarge) {
             ctrl.setScale(cmd == kCmdSizeSmall ? 0.75f : cmd == kCmdSizeLarge ? 1.35f : 1.0f);
+            dirty = true;
+        } else if (cmd == kCmdFollowChase || cmd == kCmdFollowDirect) {
+            ctrl.setFollowMode(cmd == kCmdFollowDirect ? FollowMode::Direct : FollowMode::Chase);
+            dirty = true;
+        } else if (cmd == kCmdSpeedSlow || cmd == kCmdSpeedNormal || cmd == kCmdSpeedFast || cmd == kCmdSpeedTurbo) {
+            ctrl.setChaseSpeed(cmd == kCmdSpeedSlow ? 0.60f : cmd == kCmdSpeedFast ? 1.50f : cmd == kCmdSpeedTurbo ? 2.00f : 1.00f);
             dirty = true;
         } else if (cmd == kCmdPtrDot || cmd == kCmdPtrArrow || cmd == kCmdPtrSystem) {
             ctrl.setPointerMode(cmd == kCmdPtrDot ? PointerMode::AccentDot : cmd == kCmdPtrArrow ? PointerMode::MiniArrow : PointerMode::KeepSystem);
@@ -303,6 +544,10 @@ struct Win32App {
         } else if (cmd == kCmdFps60 || cmd == kCmdFps120) {
             ctrl.setTargetFps(cmd == kCmdFps60 ? 60 : 120);
             dirty = true;
+        } else if (cmd == kCmdGpuRender) {
+            bool nextGpu = !ctrl.config().gpuRendering;
+            ctrl.setGpuRendering(nextGpu);
+            applyGpuMode(nextGpu);
         } else if (cmd == kCmdStripBadge) {
             ctrl.setStripCornerBadge(!ctrl.config().stripCornerBadge);
             dirty = true;
@@ -311,6 +556,21 @@ struct Win32App {
             guard.setAccentColor(ctrl.activeMeta().accentColor);
             refreshIconAndTip();
             dirty = true;
+        } else if (cmd == kCmdStartup) {
+            std::string err;
+            setStartupEnabled(!ss.enabled, &err);
+        } else if (cmd == kCmdHotReload) {
+            ctrl.setHotReloadEnabled(!ctrl.config().hotReload);
+        } else if (cmd == kCmdHotUpdate) {
+            std::filesystem::path staged = upd.available ? upd.stagedExe : executablePath();
+            std::filesystem::path themes = upd.available ? upd.stagedThemesDir : std::filesystem::path{};
+            std::string err;
+            guard.restore();
+            if (launchHotUpdate(staged, themes, settingsWin.isVisible(), &err)) {
+                quit = true;
+            } else if (!ctrl.config().paused) {
+                guard.applyPointerMode(ctrl.config().pointerMode, false);
+            }
         } else if (cmd == kCmdPause) {
             togglePause();
         } else if (cmd == kCmdExit) {
@@ -351,6 +611,7 @@ struct Win32App {
     }
 
     ~Win32App() {
+        setTimerPeriodActive(false);
         guard.restore();
         if (hwnd) {
             UnregisterHotKey(hwnd, kHotkeyPause);
@@ -367,11 +628,19 @@ struct Win32App {
 
 std::string platformKey() { return "windows"; }
 
-std::filesystem::path executableDir() {
+std::filesystem::path executablePath() {
     wchar_t buf[MAX_PATH]{};
     DWORD len = GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    if (len > 0 && len < MAX_PATH) return std::filesystem::path(buf).parent_path();
-    return std::filesystem::current_path();
+    if (len > 0 && len < MAX_PATH) return std::filesystem::path(buf);
+    return std::filesystem::current_path() / "AnimatedCursor.exe";
+}
+
+std::filesystem::path executableDir() {
+    return executablePath().parent_path();
+}
+
+std::filesystem::path updateStagingDir() {
+    return executableDir() / "update";
 }
 
 std::string getEnvUtf8(const char* name) {
@@ -405,6 +674,16 @@ std::vector<std::filesystem::path> themeSearchDirs() {
 
 bool decodePngBytes(const uint8_t* data, size_t size, int& w, int& h, std::vector<uint8_t>& outPbgra) {
     if (!data || size < 8) return false;
+    struct ComScope {
+        bool initialized = false;
+        ComScope() {
+            HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            initialized = (hr == S_OK || hr == S_FALSE);
+        }
+        ~ComScope() {
+            if (initialized) CoUninitialize();
+        }
+    } comScope;
     Microsoft::WRL::ComPtr<IWICImagingFactory> wic;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) return false;
     Microsoft::WRL::ComPtr<IWICStream> stream;
@@ -429,10 +708,245 @@ bool restoreSystemCursors() {
     return win32::restoreSystemCursorsImpl();
 }
 
+StartupStatus queryStartupStatus() {
+    StartupStatus st{};
+    st.supported = true;
+    st.method = "HKCU\\Run";
+    st.target = pathToUtf8(executablePath());
+
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_READ, &key) == ERROR_SUCCESS) {
+        DWORD type = 0;
+        DWORD size = 0;
+        LONG rc = RegQueryValueExW(key, L"AnimatedCursor", nullptr, &type, nullptr, &size);
+        if (rc == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && size > sizeof(wchar_t)) {
+            std::wstring buf(size / sizeof(wchar_t), L'\0');
+            if (RegQueryValueExW(key, L"AnimatedCursor", nullptr, &type, reinterpret_cast<LPBYTE>(buf.data()), &size) == ERROR_SUCCESS) {
+                st.enabled = true;
+                while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
+                st.target = wideToUtf8Local(buf);
+            }
+        }
+        RegCloseKey(key);
+    }
+    return st;
+}
+
+bool setStartupEnabled(bool enabled, std::string* errOut) {
+    HKEY key = nullptr;
+    LONG rc = RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                              0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr);
+    if (rc != ERROR_SUCCESS || !key) {
+        if (errOut) *errOut = "Cannot open HKCU Run key";
+        return false;
+    }
+    if (enabled) {
+        std::wstring cmd = L"\"" + executablePath().wstring() + L"\"";
+        rc = RegSetValueExW(key, L"AnimatedCursor", 0, REG_SZ,
+                            reinterpret_cast<const BYTE*>(cmd.c_str()),
+                            static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
+    } else {
+        rc = RegDeleteValueW(key, L"AnimatedCursor");
+        if (rc == ERROR_FILE_NOT_FOUND) rc = ERROR_SUCCESS;
+    }
+    RegCloseKey(key);
+    if (rc != ERROR_SUCCESS) {
+        if (errOut) *errOut = "Failed updating HKCU Run value";
+        return false;
+    }
+    return true;
+}
+
+StagedUpdateInfo detectStagedUpdate() {
+    StagedUpdateInfo info{};
+    std::error_code ec;
+    std::filesystem::path curExe = executablePath();
+    std::vector<std::filesystem::path> roots;
+    roots.push_back(updateStagingDir());
+    std::string local = getEnvUtf8("LOCALAPPDATA");
+    if (!local.empty()) roots.push_back(pathFromUtf8(local) / "AnimatedCursor" / "update");
+
+    for (const auto& dir : roots) {
+        std::filesystem::path cand = dir / "AnimatedCursor.exe";
+        if (!std::filesystem::exists(cand, ec) || !std::filesystem::is_regular_file(cand, ec)) continue;
+        if (std::filesystem::equivalent(cand, curExe, ec)) continue;
+        ec.clear();
+        auto sz = std::filesystem::file_size(cand, ec);
+        if (ec || sz < 65536) continue;
+        info.available = true;
+        info.stagedExe = cand;
+        std::filesystem::path tDir = dir / "themes";
+        if (std::filesystem::exists(tDir, ec) && std::filesystem::is_directory(tDir, ec)) {
+            info.stagedThemesDir = tDir;
+        }
+        return info;
+    }
+    return info;
+}
+
+bool launchHotUpdate(const std::filesystem::path& stagedExe,
+                     const std::filesystem::path& stagedThemesDir,
+                     bool relaunchSettings,
+                     std::string* errOut) {
+    std::error_code ec;
+    std::filesystem::path targetExe = executablePath();
+    std::filesystem::path srcExe = stagedExe.empty() ? targetExe : stagedExe;
+    if (!std::filesystem::exists(srcExe, ec) || !std::filesystem::is_regular_file(srcExe, ec)) {
+        if (errOut) *errOut = "Staged executable not found";
+        return false;
+    }
+
+    std::filesystem::path workerExe = std::filesystem::temp_directory_path(ec) / "AnimatedCursor_hotupdate.exe";
+    std::filesystem::copy_file(srcExe, workerExe, std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {
+        if (errOut) *errOut = "Failed staging update worker";
+        return false;
+    }
+
+    DWORD pid = GetCurrentProcessId();
+    std::wstring cmd = L"\"" + workerExe.wstring() + L"\" --apply-update " +
+                       std::to_wstring(pid) + L" \"" + targetExe.wstring() + L"\" \"" +
+                       srcExe.wstring() + L"\"";
+    if (!stagedThemesDir.empty()) {
+        cmd += L" --themes \"" + stagedThemesDir.wstring() + L"\"";
+    }
+    if (relaunchSettings) {
+        cmd += L" --relaunch-settings";
+    }
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(workerExe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+        if (errOut) *errOut = "CreateProcessW failed for update worker";
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+int runApplyUpdateWorker(uint32_t parentPid,
+                         const std::filesystem::path& targetExe,
+                         const std::filesystem::path& stagedExe,
+                         const std::filesystem::path& stagedThemesDir,
+                         bool relaunchSettings) {
+    if (parentPid > 0) {
+        HANDLE hParent = OpenProcess(SYNCHRONIZE, FALSE, parentPid);
+        if (hParent) {
+            WaitForSingleObject(hParent, 10000);
+            CloseHandle(hParent);
+        }
+    }
+
+    std::error_code ec;
+    std::filesystem::path targetDir = targetExe.parent_path();
+    std::filesystem::path bakExe = targetExe;
+    bakExe += L".bak";
+
+    bool sameFile = false;
+    if (std::filesystem::exists(targetExe, ec) && std::filesystem::exists(stagedExe, ec)) {
+        sameFile = std::filesystem::equivalent(targetExe, stagedExe, ec);
+        ec.clear();
+    }
+
+    bool replaced = false;
+    if (!sameFile && std::filesystem::exists(stagedExe, ec)) {
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            ec.clear();
+            if (std::filesystem::exists(targetExe, ec)) {
+                MoveFileExW(targetExe.c_str(), bakExe.c_str(), MOVEFILE_REPLACE_EXISTING);
+            }
+            if (CopyFileW(stagedExe.c_str(), targetExe.c_str(), FALSE)) {
+                replaced = true;
+                break;
+            }
+            Sleep(100);
+        }
+        if (!replaced && std::filesystem::exists(bakExe, ec)) {
+            MoveFileExW(bakExe.c_str(), targetExe.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+    }
+
+    if (!stagedThemesDir.empty() && std::filesystem::exists(stagedThemesDir, ec) &&
+        std::filesystem::is_directory(stagedThemesDir, ec)) {
+        std::filesystem::path dstThemes = targetDir / "themes";
+        std::filesystem::copy(stagedThemesDir, dstThemes,
+                              std::filesystem::copy_options::recursive |
+                              std::filesystem::copy_options::overwrite_existing, ec);
+    }
+
+    if (replaced && stagedExe.parent_path().filename() == "update") {
+        std::filesystem::remove(stagedExe, ec);
+    }
+
+    std::wstring cmd = L"\"" + targetExe.wstring() + L"\"";
+    if (relaunchSettings) cmd += L" --settings";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(targetExe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                       0, nullptr, targetDir.empty() ? nullptr : targetDir.c_str(), &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return 0;
+    }
+    if (replaced && std::filesystem::exists(bakExe, ec)) {
+        MoveFileExW(bakExe.c_str(), targetExe.c_str(), MOVEFILE_REPLACE_EXISTING);
+        CreateProcessW(targetExe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                       0, nullptr, targetDir.empty() ? nullptr : targetDir.c_str(), &si, &pi);
+        if (pi.hThread) CloseHandle(pi.hThread);
+        if (pi.hProcess) CloseHandle(pi.hProcess);
+    }
+    return 1;
+}
+
 int runPlatformApp(const LaunchOptions& opts, int, char**) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (opts.applyUpdate) {
+        return runApplyUpdateWorker(opts.updateParentPid,
+                                    pathFromUtf8(opts.updateTargetExe),
+                                    pathFromUtf8(opts.updateStagedExe),
+                                    pathFromUtf8(opts.updateStagedThemes),
+                                    opts.updateRelaunchSettings);
+    }
     if (opts.isGuard) return win32::runCursorGuardProcess(utf8ToWideLocal(opts.rawGuardArgs).c_str());
     if (opts.restore) return restoreSystemCursors() ? 0 : 1;
+    if (opts.installStartup) {
+        std::string err;
+        bool ok = setStartupEnabled(true, &err);
+        std::cout << (ok ? "[SERVICE OK] startup enabled\n" : ("[SERVICE FAIL] " + err + "\n"));
+        return ok ? 0 : 1;
+    }
+    if (opts.uninstallStartup) {
+        std::string err;
+        bool ok = setStartupEnabled(false, &err);
+        std::cout << (ok ? "[SERVICE OK] startup disabled\n" : ("[SERVICE FAIL] " + err + "\n"));
+        return ok ? 0 : 1;
+    }
+    if (opts.startupStatus) {
+        StartupStatus st = queryStartupStatus();
+        std::cout << "[SERVICE STATUS] supported=" << (st.supported ? "yes" : "no")
+                  << " enabled=" << (st.enabled ? "yes" : "no")
+                  << " method=" << st.method
+                  << " target=" << st.target << "\n";
+        return 0;
+    }
+    if (!opts.updateFromPath.empty()) {
+        std::error_code ec;
+        std::filesystem::path src = pathFromUtf8(opts.updateFromPath);
+        std::filesystem::path stagedExe = src;
+        std::filesystem::path stagedThemes;
+        if (std::filesystem::is_directory(src, ec)) {
+            stagedExe = src / "AnimatedCursor.exe";
+            if (std::filesystem::is_directory(src / "themes", ec)) stagedThemes = src / "themes";
+        }
+        std::string err;
+        bool ok = launchHotUpdate(stagedExe, stagedThemes, opts.openSettings, &err);
+        std::cout << (ok ? "[UPDATE OK] launched hot update worker\n" : ("[UPDATE FAIL] " + err + "\n"));
+        return ok ? 0 : 1;
+    }
 
     HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(hrCo)) return 1;
@@ -444,6 +958,7 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
     cOpts.fpsOverride = opts.fpsOverride;
     cOpts.pointerModeOverride = opts.pointerModeOverride;
     cOpts.configPath = (opts.benchmark || opts.selfTest || opts.listThemes) ? std::filesystem::path{} : defaultConfigPath();
+    cOpts.watchThemeDirs = (opts.benchmark || opts.selfTest || opts.listThemes) ? std::vector<std::filesystem::path>{} : themeSearchDirs();
     cOpts.pngDecoder = decodePngBytes;
     cOpts.registerThemesFn = registerAllThemes;
 
@@ -479,23 +994,35 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
         wc.lpszClassName = kHostClass;
         RegisterClassExW(&wc);
 
+        WNDCLASSEXW wcOv{};
+        wcOv.cbSize = sizeof(wcOv);
+        wcOv.lpfnWndProc = overlayWndProc;
+        wcOv.hInstance = inst;
+        wcOv.lpszClassName = kOverlayClass;
+        RegisterClassExW(&wcOv);
+
         app.hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, kHostClass, L"AnimatedCursor", WS_POPUP,
             0, 0, 1, 1, nullptr, nullptr, inst, &app);
-        if (!app.hwnd || !app.charOverlay.init(inst, kHostClass) || !app.propOverlay.init(inst, kHostClass)) throw 2;
+        if (!app.hwnd || !app.charOverlay.init(inst, kOverlayClass, false) || !app.propOverlay.init(inst, kOverlayClass, true)) throw 2;
 
         app.timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (!app.timer) app.timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
         if (!app.timer) throw 3;
 
         app.guard.init(true);
+        app.ctrl.setNativeCursorBaselinePx(app.guard.nativeCursorLogicalPx());
+        app.guard.setPointerScale(app.ctrl.config().pointerScale);
         app.guard.setAccentColor(app.ctrl.activeMeta().accentColor);
         if (!app.ctrl.config().paused) app.guard.applyPointerMode(app.ctrl.config().pointerMode, false);
+        disableBackgroundTimerThrottling();
+        app.setTimerPeriodActive(!app.ctrl.config().paused);
 
         RAWINPUTDEVICE dev{0x01, 0x02, RIDEV_INPUTSINK, app.hwnd};
         RegisterRawInputDevices(&dev, 1, sizeof(dev));
         RegisterHotKey(app.hwnd, kHotkeyPause, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'P');
         RegisterHotKey(app.hwnd, kHotkeySettings, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'S');
-        app.settingsWin.init(inst);
+        app.settingsWin.init(inst, nullptr, app.ctrl.config().gpuRendering);
+        app.applyGpuMode(app.ctrl.config().gpuRendering);
         if (opts.openSettings) app.settingsWin.show();
 
         app.tray.cbSize = sizeof(app.tray);
@@ -507,33 +1034,117 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
         Shell_NotifyIconW(NIM_ADD, &app.tray);
 
         double lastTick = steadySeconds() - 1.0 / 60.0;
+        double lastUiTick = steadySeconds() - 1.0 / 60.0;
         double deadline = steadySeconds();
         double armed = -1.0;
-        double report = steadySeconds();
-        int frames = 0;
 
         HANDLE waits[2]{app.timer, app.guard.guardProcessHandle()};
         DWORD waitCount = waits[1] ? 2 : 1;
 
         while (!app.quit) {
             MSG msg;
-            for (int i = 0; i < 64 && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++i) {
+            for (int i = 0; i < 256 && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++i) {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
             if (app.quit) break;
 
             double now = steadySeconds();
+            HotReloadEvents hr = app.ctrl.pollHotReload(now);
+            if (hr.themesChanged || hr.configChanged) {
+                app.applyGpuMode(app.ctrl.config().gpuRendering);
+                if (app.gpuDevice) app.gpuDevice->trimUnusedTextures();
+                app.guard.setAccentColor(app.ctrl.activeMeta().accentColor);
+                app.guard.setPointerScale(app.ctrl.config().pointerScale);
+                if (app.ctrl.config().paused) {
+                    app.guard.restore();
+                    app.charOverlay.hide();
+                    app.propOverlay.hide();
+                } else {
+                    app.guard.applyPointerMode(app.ctrl.config().pointerMode, false);
+                }
+                app.input.monitor = nullptr;
+                app.refreshIconAndTip();
+                app.dirty = true;
+            }
+            if (!app.ctrl.config().paused) {
+                double minInt = 1.0 / static_cast<double>(std::max(30, app.ctrl.config().targetFps));
+                if (app.dirty) { deadline = std::min(deadline, now); app.dirty = false; }
+                if (now >= deadline) {
+                    double dt = clampf(static_cast<float>(now - lastTick), 0.001f, 0.1f);
+                    bool monChanged = false;
+                    InputSnapshot snap = app.input.snapshot(now, dt, app.hwnd, app.guard, monChanged);
+                    if (monChanged) {
+                        app.guard.setDisplayMetrics(snap.monitorRect, snap.dpiScale);
+                        app.ctrl.setNativeCursorBaselinePx(app.guard.nativeCursorLogicalPx());
+                        app.ctrl.setDisplayRefreshHz(app.input.monitorHz);
+                        app.ctrl.onMonitorChanged(snap.monitorRect, snap.dpiScale, snap.cursorPos);
+                    }
+                    app.guard.applyPointerMode(app.ctrl.config().pointerMode, false);
+
+                    FrameOutput fo = app.ctrl.stepFrame(snap, dt, app.charOverlay.isGpuActive());
+                    if (fo.propReq.visible) app.propOverlay.present(app.ctrl.propCanvas(), fo.propReq.screenX, fo.propReq.screenY, fo.propReq.alpha, fo.propReq.pixelsDirty);
+                    else app.propOverlay.hide();
+                    if (fo.charReq.visible) {
+                        if (app.charOverlay.isGpuActive() && app.ctrl.hasCharGpuScene()) {
+                            app.charOverlay.presentScene(app.ctrl.charGpuScene(), fo.charReq.screenX, fo.charReq.screenY, fo.charReq.pixelsDirty);
+                        } else {
+                            app.charOverlay.present(app.ctrl.charCanvas(), fo.charReq.screenX, fo.charReq.screenY, fo.charReq.alpha, fo.charReq.pixelsDirty);
+                        }
+                    } else {
+                        app.charOverlay.hide();
+                    }
+
+                    if (now - app.lastTopmost >= 2.0) {
+                        app.propOverlay.ensureTopmost();
+                        app.charOverlay.ensureTopmost();
+                        app.lastTopmost = now;
+                    }
+                    lastTick = now;
+                    // Phase-locked deadline pacing (prevents beat-frequency drift against VSync).
+                    double interval = std::max(minInt, fo.nextIntervalSec);
+                    deadline += interval;
+                    if (now - deadline > interval * 0.5) deadline = now + interval;
+                    app.setTimerPeriodActive(interval <= 0.030);
+                }
+            } else {
+                app.setTimerPeriodActive(false);
+            }
+            // Present ImGui settings AFTER the cursor companion frame so cursor smoothness always wins.
+            double uiRemaining = 1.0;
             if (app.settingsWin.isVisible()) {
-                static double lastUiTick = steadySeconds() - 1.0 / 60.0;
-                double udt = clampf(static_cast<float>(now - lastUiTick), 0.008f, 0.05f);
-                if (now - lastUiTick >= 1.0 / 60.0) {
+                double nowUi = steadySeconds();
+                double uiElapsed = nowUi - lastUiTick;
+                double uiTargetInt = std::max(1.0 / 60.0, app.settingsWin.desiredIntervalSec());
+                if (uiElapsed >= uiTargetInt) {
+                    double udt = clampf(static_cast<float>(uiElapsed), 0.008f, 0.05f);
                     auto uFlags = app.settingsWin.updateAndPresent(app.ctrl, udt);
-                    lastUiTick = now;
+                    lastUiTick = nowUi;
+                    if (uFlags.hotUpdateRequested) {
+                        StagedUpdateInfo upd = detectStagedUpdate();
+                        std::filesystem::path staged = upd.available ? upd.stagedExe : executablePath();
+                        std::filesystem::path themes = upd.available ? upd.stagedThemesDir : std::filesystem::path{};
+                        std::string err;
+                        app.guard.restore();
+                        if (launchHotUpdate(staged, themes, true, &err)) {
+                            app.quit = true;
+                        } else if (!app.ctrl.config().paused) {
+                            app.guard.applyPointerMode(app.ctrl.config().pointerMode, false);
+                        }
+                    }
+                    if (uFlags.themeChanged || uFlags.variantChanged || uFlags.reloadedThemes) {
+                        if (app.gpuDevice) app.gpuDevice->trimUnusedTextures();
+                    }
+                    if (uFlags.gpuModeToggled) {
+                        app.applyGpuMode(app.ctrl.config().gpuRendering);
+                    }
                     if (uFlags.themeChanged || uFlags.reloadedThemes) {
                         app.guard.setAccentColor(app.ctrl.activeMeta().accentColor);
                         app.refreshIconAndTip();
                         app.dirty = true;
+                    }
+                    if (uFlags.pointerSizeChanged) {
+                        app.guard.setPointerScale(app.ctrl.config().pointerScale);
                     }
                     if (uFlags.pointerModeChanged && !app.ctrl.config().paused) {
                         app.guard.applyPointerMode(app.ctrl.config().pointerMode, false);
@@ -551,40 +1162,15 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
                         app.refreshIconAndTip();
                     }
                 }
+                double nextUiInt = std::max(1.0 / 60.0, app.settingsWin.desiredIntervalSec());
+                uiRemaining = std::max(0.001, nextUiInt - (steadySeconds() - lastUiTick));
             }
             if (!app.ctrl.config().paused) {
-                double minInt = 1.0 / static_cast<double>(std::max(30, app.ctrl.config().targetFps));
-                if (app.dirty) { deadline = std::min(deadline, lastTick + minInt); app.dirty = false; }
-                if (now >= deadline && now - lastTick >= minInt * 0.90) {
-                    double dt = clampf(static_cast<float>(now - lastTick), 0.001f, 0.1f);
-                    bool monChanged = false;
-                    InputSnapshot snap = app.input.snapshot(now, dt, app.guard, monChanged);
-                    if (monChanged) app.ctrl.onMonitorChanged(snap.monitorRect, snap.dpiScale, snap.cursorPos);
-                    app.guard.applyPointerMode(app.ctrl.config().pointerMode, snap.dragging);
-
-                    FrameOutput fo = app.ctrl.stepAndRender(snap, dt);
-                    if (fo.propReq.visible) app.propOverlay.present(app.ctrl.propCanvas(), fo.propReq.screenX, fo.propReq.screenY, fo.propReq.alpha);
-                    else app.propOverlay.hide();
-                    if (fo.charReq.visible) app.charOverlay.present(app.ctrl.charCanvas(), fo.charReq.screenX, fo.charReq.screenY, fo.charReq.alpha);
-                    else app.charOverlay.hide();
-
-                    if (now - app.lastTopmost >= 2.0) {
-                        app.propOverlay.ensureTopmost();
-                        app.charOverlay.ensureTopmost();
-                        app.lastTopmost = now;
-                    }
-                    ++frames;
-                    lastTick = now;
-                    deadline = now + std::max(minInt, fo.nextIntervalSec);
-                    if (now - report >= 2.0) {
-                        app.refreshIconAndTip(frames / (now - report));
-                        frames = 0; report = now;
-                    }
-                }
-                if (armed != deadline) {
-                    double waitSec = app.settingsWin.isVisible()
-                        ? std::min(1.0 / 60.0, std::max(0.0005, deadline - steadySeconds()))
-                        : std::max(0.0005, deadline - steadySeconds());
+                double cursorRemaining = std::max(0.0005, deadline - steadySeconds());
+                double waitSec = app.settingsWin.isVisible()
+                    ? std::min(uiRemaining, cursorRemaining)
+                    : cursorRemaining;
+                if (armed != deadline || app.settingsWin.isVisible()) {
                     LARGE_INTEGER due{};
                     due.QuadPart = -static_cast<LONGLONG>(std::ceil(waitSec * 1e7));
                     SetWaitableTimer(app.timer, &due, 0, nullptr, nullptr, FALSE);
@@ -594,7 +1180,7 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
                 armed = -1.0;
                 if (app.settingsWin.isVisible()) {
                     LARGE_INTEGER due{};
-                    due.QuadPart = -static_cast<LONGLONG>(166667);
+                    due.QuadPart = -static_cast<LONGLONG>(std::ceil(uiRemaining * 1e7));
                     SetWaitableTimer(app.timer, &due, 0, nullptr, nullptr, FALSE);
                 }
             }

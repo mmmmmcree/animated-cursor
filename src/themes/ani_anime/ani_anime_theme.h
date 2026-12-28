@@ -53,6 +53,8 @@ public:
 
     void setVariant(int index) override;
     void setScale(float scale) override;
+    void setChaseSpeed(float speed) override { chaseSpeed_ = clampf(speed, 0.40f, 2.50f); }
+    void setFollowMode(FollowMode mode) override { followMode_ = mode; }
     void setOffset(Vec2 offset) override { offset_ = offset; }
     void setStripCornerBadge(bool enabled) override;
     void onMonitorChanged(const RectI& area, float dpiScale, Vec2 cursorPos) override;
@@ -102,6 +104,8 @@ private:
     PngDecodeFn pngDecoder_;
     int variantIndex_ = 0;
     float scale_ = 1.0f;
+    float chaseSpeed_ = 1.0f;
+    FollowMode followMode_ = FollowMode::Chase;
     Vec2 offset_{92.0f, 98.0f};
     bool stripCornerBadge_ = true;
 

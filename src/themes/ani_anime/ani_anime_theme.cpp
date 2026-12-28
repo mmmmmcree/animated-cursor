@@ -159,7 +159,9 @@ void AniAnimeTheme::loadAllClips() {
 
 bool AniAnimeTheme::initialize(const ThemeRuntimeOptions& opts) {
     pngDecoder_ = opts.pngDecoder;
-    scale_ = clampf(opts.scale, 0.4f, 2.5f);
+    scale_ = clampf(opts.scale, 0.30f, 3.0f);
+    chaseSpeed_ = clampf(opts.chaseSpeed, 0.40f, 2.50f);
+    followMode_ = opts.followMode;
     offset_ = opts.offset;
     stripCornerBadge_ = opts.stripCornerBadge;
     variantIndex_ = opts.variantIndex;
@@ -179,7 +181,7 @@ void AniAnimeTheme::setVariant(int index) {
 }
 
 void AniAnimeTheme::setScale(float scale) {
-    scale_ = clampf(scale, 0.4f, 2.5f);
+    scale_ = clampf(scale, 0.30f, 3.0f);
     squashSpring_.impulse(2.0f);
 }
 
@@ -190,8 +192,14 @@ void AniAnimeTheme::setStripCornerBadge(bool enabled) {
 }
 
 void AniAnimeTheme::onMonitorChanged(const RectI& area, float dpiScale, Vec2 cursorPos) {
+    float newDpi = std::max(0.5f, dpiScale);
+    bool isMonitorSwitch = initializedPos_ &&
+        (area.left != monitorRect_.left || area.top != monitorRect_.top ||
+         area.right != monitorRect_.right || area.bottom != monitorRect_.bottom ||
+         std::abs(newDpi - dpiScale_) > 0.01f);
     monitorRect_ = area;
-    dpiScale_ = std::max(0.5f, dpiScale);
+    dpiScale_ = newDpi;
+    if (isMonitorSwitch) return;
     Vec2 start = cursorPos + Vec2{42.0f * scale_ * dpiScale_, 54.0f * scale_ * dpiScale_};
     posSpring_.reset(start);
     initializedPos_ = true;
@@ -239,12 +247,24 @@ void AniAnimeTheme::update(const InputSnapshot& input, double dt) {
     target.x = clampf(target.x, monitorRect_.left + 48.0f * s, monitorRect_.right - 48.0f * s);
     target.y = clampf(target.y, monitorRect_.top + 96.0f * s, monitorRect_.bottom - 18.0f * s);
 
-    if (input.dragging) posSpring_.setParams(460.0f, 30.0f);
-    else if (input.speed > 700.0f) posSpring_.setParams(320.0f, 24.0f);
-    else posSpring_.setParams(240.0f, 21.0f);
+    Vec2 pos{};
+    Vec2 vel{};
+    if (followMode_ == FollowMode::Direct) {
+        posSpring_.reset(target);
+        pos = target;
+        vel = input.velocity;
+        float vl = length2(vel);
+        float maxV = 1200.0f * dpiScale_;
+        if (vl > maxV && vl > 1e-4f) vel *= (maxV / vl);
+    } else {
+        const float k2 = chaseSpeed_ * chaseSpeed_;
+        if (input.dragging) posSpring_.setParams(460.0f * k2, 30.0f * chaseSpeed_);
+        else if (input.speed > 700.0f) posSpring_.setParams(320.0f * k2, 24.0f * chaseSpeed_);
+        else posSpring_.setParams(240.0f * k2, 21.0f * chaseSpeed_);
 
-    Vec2 pos = posSpring_.step(target, dt);
-    Vec2 vel = posSpring_.velocity();
+        pos = posSpring_.step(target, dt);
+        vel = posSpring_.velocity();
+    }
     currentSpeed_ = length2(vel);
 
     float targetTilt = clampf(vel.x * 0.00028f, -0.26f, 0.26f);

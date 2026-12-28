@@ -1,0 +1,128 @@
+#pragma once
+
+#include "core/ani_loader.h"
+#include "core/canvas2d.h"
+#include "core/chase_physics.h"
+#include "core/types.h"
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace ac {
+
+enum class HumanoidPose : uint8_t {
+    Idle = 0,
+    Run,
+    Pounce,
+    Action,
+    Sleep,
+    Smug,
+    HoldProp,
+    Shock,
+    Peek,
+    Count
+};
+
+enum class HumanoidExpr : uint8_t {
+    Normal = 0,
+    Excited,
+    Smug,
+    HappyPet,
+    HoldProp,
+    Shock,
+    Petrified,
+    Peek,
+    Drowsy,
+    Sleep
+};
+
+enum class HumanoidPropKind : uint8_t {
+    WafflePeanut = 0,
+    GeminiStar,
+    ClaudeCrab,
+    CodexBadge,
+    DeepSeekBowl
+};
+
+struct HumanoidVariantDef {
+    std::string name;
+    std::string styleSubdir;   // e.g. "hd" or "pixel"
+    bool isPixel = false;
+    bool isAniVariant = false;
+    int aniIdleIndex = 0;
+    float baseHeightDip = 90.0f;
+};
+
+struct HumanoidSpec {
+    std::string id;
+    std::string displayName;
+    std::string description;
+    std::string assetSubpath;  // Relative to themes/, e.g. "anya" or "agents/deepseek"
+    ColorF accentColor = ColorF::fromHex(0xFF8FAB);
+    ColorF inkColor = ColorF::fromHex(0x2D2354);
+    ColorF sparkleColor = ColorF::fromHex(0xFFD166);
+    HumanoidPropKind propKind = HumanoidPropKind::WafflePeanut;
+    ChaseProfile chaseProfile = ChaseProfile::chibiAgent();
+    std::vector<HumanoidVariantDef> variants;
+    bool supportsCornerStripToggle = false;
+    bool hasAnyaFx = false;    // WAKU bubble, peanut crumbs, sleep bubble, dread aura, petrified stone desat
+    bool hasAniFallback = false;
+};
+
+struct HumanoidMipSprite {
+    SpriteMipChain mips;
+    SpriteSurfaceMap surface;
+    uint64_t colorTexId = 0;
+    uint64_t surfaceTexId = 0;
+    float pivotX = 0.0f;
+    float pivotY = 0.0f;
+    float contentH = 0.0f;
+    bool valid() const { return mips.valid() && contentH > 1.0f; }
+    void clear() {
+        mips.levels.clear();
+        mips.levels.shrink_to_fit();
+        surface.data.clear();
+        surface.data.shrink_to_fit();
+        colorTexId = 0;
+        surfaceTexId = 0;
+        pivotX = pivotY = contentH = 0.0f;
+    }
+};
+
+struct HumanoidPoseClip {
+    std::vector<HumanoidMipSprite> frames;
+    bool valid() const { return !frames.empty() && frames[0].valid(); }
+    void clear() {
+        for (auto& f : frames) f.clear();
+        frames.clear();
+        frames.shrink_to_fit();
+    }
+};
+
+struct HumanoidStylePack {
+    bool isPixel = false;
+    std::array<HumanoidPoseClip, static_cast<size_t>(HumanoidPose::Count)> poses{};
+    bool anyLoaded() const {
+        for (const auto& p : poses) {
+            if (p.valid()) return true;
+        }
+        return false;
+    }
+    void clear() {
+        for (auto& p : poses) p.clear();
+        isPixel = false;
+    }
+};
+
+bool loadHumanoidPngPack(const std::filesystem::path& styleDir, bool isPixel,
+                         const PngDecodeFn& pngDecoder, HumanoidStylePack& outPack);
+
+// Computes bottom-most opaque foot Y and head/torso centroid X (upper 55% bbox)
+// so 2.5D horizontal flips and 4-frame stride swaps keep the head rock-steady.
+bool computeStableHumanoidPivot(const uint8_t* pbgra, int w, int h,
+                                float& outPivotX, float& outPivotY, float& outContentH);
+
+} // namespace ac

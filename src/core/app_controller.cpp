@@ -31,7 +31,60 @@ bool AppController::init(const ControllerOptions& opts) {
     std::string chosen = registry_.findById(config_.themeId)
         ? config_.themeId
         : registry_.defaultThemeId();
-    return activateTheme(chosen, config_.variantIndex);
+    resetSemanticFilter();
+    cursorHiddenDwell_ = 0.0;
+    visibilityAlpha_ = 1.0f;
+    bool ok = activateTheme(chosen, config_.variantIndex);
+    if (ok && (!opts_.configPath.empty() || !opts_.watchThemeDirs.empty())) {
+        watcher_.setAsyncMode(true);
+        watcher_.configure(opts_.configPath, opts_.watchThemeDirs);
+    }
+    return ok;
+}
+
+void AppController::resetSemanticFilter() {
+    filteredSemantic_ = CursorSemantic::Unknown;
+    waitDwell_ = 0.0;
+    appStartDwell_ = 0.0;
+    loadingHold_ = 0.0;
+}
+
+CursorSemantic AppController::filterSemanticCursor(CursorSemantic raw, double dt) {
+    double fdt = clampf(static_cast<float>(dt), 0.0f, 0.1f);
+    if (raw == CursorSemantic::Wait) {
+        waitDwell_ += fdt;
+        appStartDwell_ = 0.0;
+        if (waitDwell_ >= 0.45) {
+            filteredSemantic_ = CursorSemantic::Wait;
+            loadingHold_ = 0.40;
+        }
+        return filteredSemantic_;
+    }
+    if (raw == CursorSemantic::AppStarting) {
+        appStartDwell_ += fdt;
+        waitDwell_ = 0.0;
+        if (appStartDwell_ >= 1.00) {
+            filteredSemantic_ = CursorSemantic::AppStarting;
+            loadingHold_ = 0.40;
+        }
+        return filteredSemantic_;
+    }
+    waitDwell_ = 0.0;
+    appStartDwell_ = 0.0;
+    if ((filteredSemantic_ == CursorSemantic::Wait || filteredSemantic_ == CursorSemantic::AppStarting) &&
+        loadingHold_ > 0.0) {
+        loadingHold_ -= fdt;
+        return filteredSemantic_;
+    }
+    filteredSemantic_ = raw;
+    return filteredSemantic_;
+}
+
+void AppController::saveConfig() {
+    if (opts_.configPath.empty()) return;
+    if (config_.save(opts_.configPath)) {
+        watcher_.markSelfConfigWrite();
+    }
 }
 
 void AppController::reloadThemes() {
@@ -44,16 +97,27 @@ void AppController::reloadThemes() {
         prevVar = 0;
     }
     activateTheme(prevId, prevVar);
+    if (!opts_.configPath.empty() || !opts_.watchThemeDirs.empty()) {
+        watcher_.configure(opts_.configPath, opts_.watchThemeDirs);
+    }
 }
 
 bool AppController::activateTheme(const std::string& themeId, int variantIndex) {
     std::filesystem::path packDir;
+    // Evict previous theme & canvases BEFORE allocating next theme to avoid 2x peak RAM!
+    activeTheme_.reset();
+    charCanvas_.release();
+    propCanvas_.release();
+    charGpuScene_.clear();
+
     auto next = registry_.createTheme(themeId, &packDir);
     if (!next) return false;
 
     ThemeRuntimeOptions rOpts{};
     rOpts.variantIndex = variantIndex;
-    rOpts.scale = config_.sizeScale;
+    rOpts.scale = effectiveThemeScale();
+    rOpts.chaseSpeed = config_.chaseSpeed;
+    rOpts.followMode = config_.followMode;
     rOpts.offset = {config_.offsetX, config_.offsetY};
     rOpts.stripCornerBadge = config_.stripCornerBadge;
     rOpts.packDir = packDir;
@@ -67,8 +131,13 @@ bool AppController::activateTheme(const std::string& themeId, int variantIndex) 
     int maxVar = static_cast<int>(activeMeta_.variants.size()) - 1;
     config_.variantIndex = (maxVar >= 0) ? std::clamp(variantIndex, 0, maxVar) : 0;
     activeTheme_->setVariant(config_.variantIndex);
+    activeTheme_->setChaseSpeed(config_.chaseSpeed);
+    activeTheme_->setFollowMode(config_.followMode);
     activeTheme_->setOffset({config_.offsetX, config_.offsetY});
-    if (!opts_.configPath.empty()) config_.save(opts_.configPath);
+    resetSemanticFilter();
+    forceCharPixelsDirty_ = true;
+    forcePropPixelsDirty_ = true;
+    saveConfig();
     return true;
 }
 
@@ -93,59 +162,160 @@ void AppController::setVariant(int index) {
     if (activeMeta_.variants.empty()) return;
     config_.variantIndex = std::clamp(index, 0, static_cast<int>(activeMeta_.variants.size()) - 1);
     if (activeTheme_) activeTheme_->setVariant(config_.variantIndex);
-    if (!opts_.configPath.empty()) config_.save(opts_.configPath);
+    saveConfig();
+}
+
+float AppController::effectiveThemeScale() const {
+    float baselineFactor = 1.0f;
+    if (nativeCursorLogicalPx_ >= 16) {
+        baselineFactor = clampf((static_cast<float>(nativeCursorLogicalPx_) * 0.92f) / 84.0f, 0.36f, 1.35f);
+    }
+    return clampf(config_.sizeScale * baselineFactor, 0.30f, 3.0f);
+}
+
+void AppController::setNativeCursorBaselinePx(int logicalCursorPx) {
+    int next = (logicalCursorPx >= 16) ? std::clamp(logicalCursorPx, 16, 128) : 0;
+    if (next == nativeCursorLogicalPx_) return;
+    nativeCursorLogicalPx_ = next;
+    if (activeTheme_) activeTheme_->setScale(effectiveThemeScale());
+    forceCharPixelsDirty_ = true;
+}
+
+void AppController::setDisplayRefreshHz(double hz) {
+    if (hz >= 30.0 && hz <= 360.0) {
+        displayRefreshHz_ = hz;
+    }
+}
+
+void AppController::setPointerScale(float scale) {
+    config_.pointerScale = clampf(scale, 0.5f, 2.5f);
+    saveConfig();
 }
 
 void AppController::setScale(float scale) {
     config_.sizeScale = clampf(scale, 0.4f, 2.5f);
-    if (activeTheme_) activeTheme_->setScale(config_.sizeScale);
-    if (!opts_.configPath.empty()) config_.save(opts_.configPath);
+    if (activeTheme_) activeTheme_->setScale(effectiveThemeScale());
+    saveConfig();
+}
+
+void AppController::setChaseSpeed(float speed) {
+    config_.chaseSpeed = clampf(speed, 0.40f, 2.50f);
+    if (activeTheme_) activeTheme_->setChaseSpeed(config_.chaseSpeed);
+    saveConfig();
+}
+
+void AppController::setFollowMode(FollowMode mode) {
+    config_.followMode = (mode == FollowMode::Direct) ? FollowMode::Direct : FollowMode::Chase;
+    if (activeTheme_) activeTheme_->setFollowMode(config_.followMode);
+    saveConfig();
+}
+
+void AppController::setGpuRendering(bool enabled) {
+    config_.gpuRendering = enabled;
+    forceCharPixelsDirty_ = true;
+    forcePropPixelsDirty_ = true;
+    saveConfig();
+}
+
+void AppController::setGpuBackendActive(bool active, std::string backendName) {
+    gpuBackendActive_ = active;
+    gpuBackendName_ = active ? std::move(backendName) : std::string("CPU");
 }
 
 void AppController::setOffset(Vec2 offset) {
     config_.offsetX = clampf(offset.x, -240.0f, 240.0f);
     config_.offsetY = clampf(offset.y, -240.0f, 240.0f);
     if (activeTheme_) activeTheme_->setOffset({config_.offsetX, config_.offsetY});
-    if (!opts_.configPath.empty()) config_.save(opts_.configPath);
+    saveConfig();
 }
 
 void AppController::resetDefaults() {
     config_.sizeScale = 1.0f;
-    config_.offsetX = 92.0f;
-    config_.offsetY = 98.0f;
+    config_.chaseSpeed = 1.0f;
+    config_.followMode = FollowMode::Chase;
+    config_.pointerScale = 1.0f;
+    config_.offsetX = 0.0f;
+    config_.offsetY = 0.0f;
     config_.pointerMode = PointerMode::AccentDot;
     config_.keepSystemCursor = false;
     config_.targetFps = 120;
+    config_.gpuRendering = true;
     config_.stripCornerBadge = true;
+    config_.hotReload = true;
     config_.paused = false;
     if (activeTheme_) {
-        activeTheme_->setScale(config_.sizeScale);
+        activeTheme_->setScale(effectiveThemeScale());
+        activeTheme_->setChaseSpeed(config_.chaseSpeed);
+        activeTheme_->setFollowMode(config_.followMode);
         activeTheme_->setOffset({config_.offsetX, config_.offsetY});
         activeTheme_->setStripCornerBadge(config_.stripCornerBadge);
     }
-    if (!opts_.configPath.empty()) config_.save(opts_.configPath);
+    saveConfig();
 }
 
 void AppController::setPointerMode(PointerMode mode) {
     config_.pointerMode = mode;
     config_.keepSystemCursor = (mode == PointerMode::KeepSystem);
-    if (!opts_.configPath.empty()) config_.save(opts_.configPath);
+    saveConfig();
 }
 
 void AppController::setTargetFps(int fps) {
     config_.targetFps = (fps <= 60) ? 60 : 120;
-    if (!opts_.configPath.empty()) config_.save(opts_.configPath);
+    saveConfig();
 }
 
 void AppController::setStripCornerBadge(bool enabled) {
     config_.stripCornerBadge = enabled;
     if (activeTheme_) activeTheme_->setStripCornerBadge(enabled);
-    if (!opts_.configPath.empty()) config_.save(opts_.configPath);
+    saveConfig();
+}
+
+void AppController::setHotReloadEnabled(bool enabled) {
+    config_.hotReload = enabled;
+    if (enabled) watcher_.resetSnapshots();
+    saveConfig();
 }
 
 void AppController::togglePause() {
     config_.paused = !config_.paused;
-    if (!opts_.configPath.empty()) config_.save(opts_.configPath);
+    saveConfig();
+}
+
+HotReloadEvents AppController::pollHotReload(double nowSec) {
+    HotReloadEvents ev{};
+    if (!config_.hotReload) return ev;
+    if (opts_.configPath.empty() && opts_.watchThemeDirs.empty()) return ev;
+
+    ev = watcher_.poll(nowSec);
+    if (ev.configChanged && !opts_.configPath.empty()) {
+        AppConfig reloaded = config_;
+        if (reloaded.load(opts_.configPath)) {
+            std::string prevTheme = config_.themeId;
+            int prevVar = config_.variantIndex;
+            config_ = reloaded;
+            if (config_.themeId != prevTheme) {
+                std::string chosen = registry_.findById(config_.themeId)
+                    ? config_.themeId
+                    : registry_.defaultThemeId();
+                activateTheme(chosen, config_.variantIndex);
+            } else if (activeTheme_) {
+                if (config_.variantIndex != prevVar) activeTheme_->setVariant(config_.variantIndex);
+                activeTheme_->setScale(effectiveThemeScale());
+                activeTheme_->setChaseSpeed(config_.chaseSpeed);
+                activeTheme_->setFollowMode(config_.followMode);
+                activeTheme_->setOffset({config_.offsetX, config_.offsetY});
+                activeTheme_->setStripCornerBadge(config_.stripCornerBadge);
+            }
+            ++hotReloadCount_;
+            lastHotReloadTime_ = nowSec;
+        }
+    }
+    if (ev.themesChanged) {
+        reloadThemes();
+        ++hotReloadCount_;
+        lastHotReloadTime_ = nowSec;
+    }
+    return ev;
 }
 
 void AppController::onMonitorChanged(const RectI& area, float dpiScale, Vec2 cursorPos) {
@@ -153,10 +323,39 @@ void AppController::onMonitorChanged(const RectI& area, float dpiScale, Vec2 cur
 }
 
 FrameOutput AppController::stepAndRender(const InputSnapshot& input, double dt) {
+    return stepFrame(input, dt, false);
+}
+
+FrameOutput AppController::stepFrame(const InputSnapshot& input, double dt, bool preferGpuScene) {
     FrameOutput out{};
+    charGpuScene_.clear();
     if (!activeTheme_ || config_.paused) return out;
 
-    activeTheme_->update(input, dt);
+    double fdt = clampf(static_cast<float>(dt), 0.0f, 0.1f);
+    if (!input.systemCursorVisible) {
+        cursorHiddenDwell_ += fdt;
+        if (cursorHiddenDwell_ >= 0.045) {
+            visibilityAlpha_ = std::max(0.0f, visibilityAlpha_ - static_cast<float>(fdt) * 10.5f);
+        }
+    } else {
+        cursorHiddenDwell_ = 0.0;
+        double fadeDt = std::min(fdt, 0.025);
+        visibilityAlpha_ = std::min(1.0f, visibilityAlpha_ + static_cast<float>(fadeDt) * 9.5f);
+    }
+
+    // Always step physics/drags/semantic cursor filter so hiding never freezes state or drops releases!
+    InputSnapshot filtered = input;
+    filtered.semanticCursor = filterSemanticCursor(input.semanticCursor, dt);
+    activeTheme_->update(filtered, dt);
+
+    if (visibilityAlpha_ <= 0.01f) {
+        out.charReq.visible = false;
+        out.propReq.visible = false;
+        propCanvas_.release();
+        out.nextIntervalSec = 1.0 / 30.0;
+        return out;
+    }
+
     out.charReq = activeTheme_->characterLayerRequest();
     out.propReq = activeTheme_->propLayerRequest();
 
@@ -165,21 +364,60 @@ FrameOutput AppController::stepAndRender(const InputSnapshot& input, double dt) 
     if (out.charReq.visible && out.charReq.width > 0 && out.charReq.height > 0 && out.charReq.alpha > 0) {
         int pxW = std::max(1, static_cast<int>(std::ceil(out.charReq.width * dpi)));
         int pxH = std::max(1, static_cast<int>(std::ceil(out.charReq.height * dpi)));
-        if (charCanvas_.width() != pxW || charCanvas_.height() != pxH) charCanvas_.resize(pxW, pxH);
-        else charCanvas_.clear();
-        activeTheme_->renderCharacter(charCanvas_, dpi);
+        bool alphaChanged = (std::abs(visibilityAlpha_ - lastRenderedVisAlpha_) > 0.004f);
+        out.charReq.alpha = static_cast<uint8_t>(std::round(static_cast<float>(out.charReq.alpha) * visibilityAlpha_));
+
+        if (preferGpuScene && activeTheme_->buildGpuScene(charGpuScene_, dpi)) {
+            charGpuScene_.widthPx = pxW;
+            charGpuScene_.heightPx = pxH;
+            charGpuScene_.globalAlpha = out.charReq.alpha;
+            if (charCanvas_.byteSize() > 0) charCanvas_.release();
+            out.charReq.pixelsDirty = (out.charReq.pixelsDirty || forceCharPixelsDirty_ || alphaChanged);
+            forceCharPixelsDirty_ = false;
+            lastRenderedVisAlpha_ = visibilityAlpha_;
+        } else {
+            charGpuScene_.clear();
+            bool resized = (charCanvas_.width() != pxW || charCanvas_.height() != pxH);
+            bool needDraw = resized || out.charReq.pixelsDirty || forceCharPixelsDirty_ || alphaChanged;
+            if (needDraw) {
+                if (resized) charCanvas_.resize(pxW, pxH);
+                else charCanvas_.clear();
+                activeTheme_->renderCharacter(charCanvas_, dpi);
+                out.charReq.pixelsDirty = true;
+                forceCharPixelsDirty_ = false;
+                lastRenderedVisAlpha_ = visibilityAlpha_;
+            } else {
+                out.charReq.pixelsDirty = false;
+            }
+        }
     }
 
     if (out.propReq.visible && out.propReq.width > 0 && out.propReq.height > 0 && out.propReq.alpha > 0) {
         int pxW = std::max(1, static_cast<int>(std::ceil(out.propReq.width * dpi)));
         int pxH = std::max(1, static_cast<int>(std::ceil(out.propReq.height * dpi)));
-        if (propCanvas_.width() != pxW || propCanvas_.height() != pxH) propCanvas_.resize(pxW, pxH);
-        else propCanvas_.clear();
-        activeTheme_->renderProp(propCanvas_, dpi);
+        bool resized = (propCanvas_.width() != pxW || propCanvas_.height() != pxH);
+        bool needDraw = resized || out.propReq.pixelsDirty || forcePropPixelsDirty_;
+        if (needDraw) {
+            if (resized) propCanvas_.resize(pxW, pxH);
+            else propCanvas_.clear();
+            activeTheme_->renderProp(propCanvas_, dpi);
+            out.propReq.pixelsDirty = true;
+            forcePropPixelsDirty_ = false;
+        } else {
+            out.propReq.pixelsDirty = false;
+        }
+        out.propReq.alpha = static_cast<uint8_t>(std::round(static_cast<float>(out.propReq.alpha) * visibilityAlpha_));
+    } else {
+        if (propCanvas_.byteSize() > 0) propCanvas_.release();
+        forcePropPixelsDirty_ = true;
     }
 
-    double hz = std::min(static_cast<double>(config_.targetFps), std::max(10.0, activeTheme_->recommendedHz(config_.targetFps)));
-    out.nextIntervalSec = 1.0 / hz;
+    const int effMaxFps = std::max(30, static_cast<int>(std::lround(std::min(static_cast<double>(config_.targetFps), displayRefreshHz_))));
+    double wantHz = std::min(static_cast<double>(effMaxFps), std::max(10.0, activeTheme_->recommendedHz(effMaxFps)));
+    // Snap down-clocked rates to exact integer divisors of effMaxFps (eliminates 45/18 Hz pulldown judder!).
+    double div = std::max(1.0, std::round(static_cast<double>(effMaxFps) / std::max(1.0, wantHz)));
+    double snappedHz = std::max(10.0, static_cast<double>(effMaxFps) / div);
+    out.nextIntervalSec = 1.0 / snappedHz;
     return out;
 }
 

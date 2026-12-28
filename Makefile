@@ -1,6 +1,6 @@
 # Zero-CMake Linux Makefile (builds directly in WSL Ubuntu without -dev packages!)
 CXX      ?= g++
-CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Isrc -Ithird_party/imgui
+CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -DAC_APP_VERSION=\"1.1.0\" -Isrc -Ithird_party/imgui
 IMGUI_FLAGS ?= -std=c++20 -O2 -w -Ithird_party/imgui
 LDFLAGS  ?= -ldl -lpthread
 
@@ -18,14 +18,21 @@ CORE_SRCS := \
 	src/core/config_store.cpp \
 	src/core/ani_loader.cpp \
 	src/core/particle_system.cpp \
+	src/core/chase_physics.cpp \
+	src/core/cursor_sprites.cpp \
+	src/core/hot_reload.cpp \
+	src/core/sdf_rig.cpp \
 	src/core/theme_registry.cpp \
 	src/core/app_controller.cpp
 
 THEME_SRCS := \
 	src/themes/register_themes.cpp \
+	src/themes/chibi/chibi_rig.cpp \
+	src/themes/agents/agent_theme.cpp \
 	src/themes/ani_anime/ani_anime_theme.cpp \
 	src/themes/anya/anya_theme.cpp \
 	src/themes/toothless/toothless_theme.cpp \
+	src/themes/cat/cat_clips.cpp \
 	src/themes/cat/cat_theme.cpp \
 	src/themes/slime/slime_theme.cpp
 

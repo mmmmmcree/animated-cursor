@@ -58,6 +58,17 @@ struct XRectangle {
     unsigned short width, height;
 };
 
+struct XFixesCursorImage {
+    short x;
+    short y;
+    unsigned short width;
+    unsigned short height;
+    unsigned short xhot;
+    unsigned short yhot;
+    unsigned long cursor_serial;
+    unsigned long* pixels;
+};
+
 struct XImage {
     int width, height;
     int xoffset;
@@ -245,6 +256,7 @@ struct X11Api {
     int (*XFreePixmap)(Display*, Pixmap) = nullptr;
     Cursor (*XCreatePixmapCursor)(Display*, Pixmap, Pixmap, XColor*, XColor*, unsigned int, unsigned int) = nullptr;
     int (*XFreeCursor)(Display*, Cursor) = nullptr;
+    int (*XFree)(void*) = nullptr;
     int (*XDefineCursor)(Display*, Window, Cursor) = nullptr;
     int (*XUndefineCursor)(Display*, Window) = nullptr;
     int (*XStoreName)(Display*, Window, const char*) = nullptr;
@@ -257,6 +269,7 @@ struct X11Api {
     XserverRegion (*XFixesCreateRegion)(Display*, XRectangle*, int) = nullptr;
     void (*XFixesDestroyRegion)(Display*, XserverRegion) = nullptr;
     void (*XFixesSetWindowShapeRegion)(Display*, Window, int, int, int, XserverRegion) = nullptr;
+    XFixesCursorImage* (*XFixesGetCursorImage)(Display*) = nullptr;
 
     bool load();
     void unload();

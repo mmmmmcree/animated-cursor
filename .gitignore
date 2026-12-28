@@ -15,6 +15,9 @@ dist/
 *.zip
 benchmark.txt
 test_*.png
+sheet_*.png
+candidates_*.png
+*.obj
 .vs/
 .vscode/
 .DS_Store

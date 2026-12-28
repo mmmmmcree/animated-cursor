@@ -10,9 +10,15 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iostream>
+#include <signal.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "core/app_controller.h"
 #include "core/canvas2d.h"
+#include "core/cursor_sprites.h"
 #include "core/math_utils.h"
 #include "platform/platform.h"
 #include "themes/register_themes.h"
@@ -127,14 +133,144 @@ std::string getEnvUtf8(const char* name) {
     return v ? std::string(v) : std::string{};
 }
 
-std::filesystem::path executableDir() {
+std::filesystem::path executablePath() {
     uint32_t sz = 0;
     _NSGetExecutablePath(nullptr, &sz);
     std::string buf(sz, '\0');
     if (_NSGetExecutablePath(buf.data(), &sz) == 0) {
-        return std::filesystem::path(buf.c_str()).parent_path();
+        return std::filesystem::path(buf.c_str());
     }
-    return std::filesystem::current_path();
+    return std::filesystem::current_path() / "AnimatedCursor";
+}
+
+std::filesystem::path executableDir() {
+    return executablePath().parent_path();
+}
+
+std::filesystem::path updateStagingDir() {
+    return executableDir() / "update";
+}
+
+StartupStatus queryStartupStatus() {
+    StartupStatus st{};
+    st.supported = true;
+    st.method = "LaunchAgent";
+    std::string home = getEnvUtf8("HOME");
+    if (home.empty()) return st;
+    std::filesystem::path plist = pathFromUtf8(home) / "Library" / "LaunchAgents" / "com.animatedcursor.agent.plist";
+    std::error_code ec;
+    st.enabled = std::filesystem::exists(plist, ec);
+    st.target = pathToUtf8(plist);
+    return st;
+}
+
+bool setStartupEnabled(bool enabled, std::string* errOut) {
+    std::string home = getEnvUtf8("HOME");
+    if (home.empty()) {
+        if (errOut) *errOut = "HOME not set";
+        return false;
+    }
+    std::filesystem::path dir = pathFromUtf8(home) / "Library" / "LaunchAgents";
+    std::filesystem::path plist = dir / "com.animatedcursor.agent.plist";
+    std::error_code ec;
+    if (!enabled) {
+        std::filesystem::remove(plist, ec);
+        return true;
+    }
+    std::filesystem::create_directories(dir, ec);
+    std::ofstream ofs(plist, std::ios::binary | std::ios::trunc);
+    if (!ofs.is_open()) {
+        if (errOut) *errOut = "Cannot write LaunchAgent plist";
+        return false;
+    }
+    std::string exe = pathToUtf8(executablePath());
+    ofs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        << "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+        << "<plist version=\"1.0\"><dict>\n"
+        << "<key>Label</key><string>com.animatedcursor.agent</string>\n"
+        << "<key>ProgramArguments</key><array><string>" << exe << "</string></array>\n"
+        << "<key>RunAtLoad</key><true/>\n"
+        << "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n"
+        << "<key>LimitLoadToSessionType</key><string>Aqua</string>\n"
+        << "</dict></plist>\n";
+    return ofs.good();
+}
+
+StagedUpdateInfo detectStagedUpdate() {
+    StagedUpdateInfo info{};
+    std::error_code ec;
+    std::filesystem::path cur = executablePath();
+    std::filesystem::path cand = updateStagingDir() / "AnimatedCursor";
+    if (std::filesystem::exists(cand, ec) && std::filesystem::is_regular_file(cand, ec) &&
+        !std::filesystem::equivalent(cand, cur, ec)) {
+        info.available = true;
+        info.stagedExe = cand;
+        if (std::filesystem::is_directory(updateStagingDir() / "themes", ec)) info.stagedThemesDir = updateStagingDir() / "themes";
+    }
+    return info;
+}
+
+bool launchHotUpdate(const std::filesystem::path& stagedExe,
+                     const std::filesystem::path& stagedThemesDir,
+                     bool relaunchSettings,
+                     std::string* errOut) {
+    std::error_code ec;
+    std::filesystem::path targetExe = executablePath();
+    std::filesystem::path srcExe = stagedExe.empty() ? targetExe : stagedExe;
+    if (!std::filesystem::exists(srcExe, ec)) {
+        if (errOut) *errOut = "Staged executable not found";
+        return false;
+    }
+    std::filesystem::path worker = std::filesystem::temp_directory_path(ec) / "animated_cursor_hotupdate";
+    std::filesystem::copy_file(srcExe, worker, std::filesystem::copy_options::overwrite_existing, ec);
+    chmod(worker.c_str(), 0755);
+    pid_t pid = fork();
+    if (pid < 0) {
+        if (errOut) *errOut = "fork failed";
+        return false;
+    }
+    if (pid == 0) {
+        setsid();
+        std::string ppid = std::to_string(getppid());
+        std::vector<std::string> args = {worker.string(), "--apply-update", ppid, targetExe.string(), srcExe.string()};
+        if (!stagedThemesDir.empty()) { args.push_back("--themes"); args.push_back(stagedThemesDir.string()); }
+        if (relaunchSettings) args.push_back("--relaunch-settings");
+        std::vector<char*> argv;
+        for (auto& s : args) argv.push_back(s.data());
+        argv.push_back(nullptr);
+        execv(worker.c_str(), argv.data());
+        _exit(127);
+    }
+    return true;
+}
+
+int runApplyUpdateWorker(uint32_t parentPid,
+                         const std::filesystem::path& targetExe,
+                         const std::filesystem::path& stagedExe,
+                         const std::filesystem::path& stagedThemesDir,
+                         bool relaunchSettings) {
+    if (parentPid > 0) {
+        for (int i = 0; i < 100 && kill(static_cast<pid_t>(parentPid), 0) == 0; ++i) usleep(50000);
+    }
+    std::error_code ec;
+    bool sameFile = std::filesystem::exists(targetExe, ec) && std::filesystem::exists(stagedExe, ec) &&
+                    std::filesystem::equivalent(targetExe, stagedExe, ec);
+    ec.clear();
+    if (!sameFile && std::filesystem::exists(stagedExe, ec)) {
+        std::filesystem::path tmpDst = targetExe;
+        tmpDst += ".new";
+        std::filesystem::copy_file(stagedExe, tmpDst, std::filesystem::copy_options::overwrite_existing, ec);
+        chmod(tmpDst.c_str(), 0755);
+        if (!ec) std::filesystem::rename(tmpDst, targetExe, ec);
+    }
+    if (!stagedThemesDir.empty() && std::filesystem::is_directory(stagedThemesDir, ec)) {
+        std::filesystem::copy(stagedThemesDir, targetExe.parent_path() / "themes",
+                              std::filesystem::copy_options::recursive |
+                              std::filesystem::copy_options::overwrite_existing, ec);
+    }
+    if (relaunchSettings) execl(targetExe.c_str(), targetExe.c_str(), "--settings", static_cast<char*>(nullptr));
+    else execl(targetExe.c_str(), targetExe.c_str(), static_cast<char*>(nullptr));
+    return 1;
 }
 
 std::filesystem::path defaultConfigPath() {
@@ -338,6 +474,21 @@ bool restoreSystemCursors() {
     reload.target = self;
     [m addItem:reload];
 
+    NSMenuItem* startup = [[NSMenuItem alloc] initWithTitle:@"开机自启服务" action:@selector(toggleStartup) keyEquivalent:@""];
+    startup.target = self;
+    startup.state = ac::platform::queryStartupStatus().enabled ? NSControlStateValueOn : NSControlStateValueOff;
+    [m addItem:startup];
+
+    NSMenuItem* autoReload = [[NSMenuItem alloc] initWithTitle:@"自动热重载主题与配置" action:@selector(toggleHotReload) keyEquivalent:@""];
+    autoReload.target = self;
+    autoReload.state = ctrl.config().hotReload ? NSControlStateValueOn : NSControlStateValueOff;
+    [m addItem:autoReload];
+
+    ac::platform::StagedUpdateInfo upd = ac::platform::detectStagedUpdate();
+    NSMenuItem* hotUpd = [[NSMenuItem alloc] initWithTitle:(upd.available ? @"发现新版 · 一键热更新" : @"热重启程序") action:@selector(doHotUpdate) keyEquivalent:@""];
+    hotUpd.target = self;
+    [m addItem:hotUpd];
+
     [m addItem:[NSMenuItem separatorItem]];
     NSMenuItem* pause = [[NSMenuItem alloc] initWithTitle:(ctrl.config().paused ? @"恢复动画光标" : @"暂停并恢复系统指针") action:@selector(togglePause) keyEquivalent:@""];
     pause.target = self;
@@ -368,6 +519,16 @@ bool restoreSystemCursors() {
 - (void)pickFps:(NSMenuItem*)sender { ctrl.setTargetFps(static_cast<int>(sender.tag)); [self rebuildMenu]; }
 - (void)toggleStrip { ctrl.setStripCornerBadge(!ctrl.config().stripCornerBadge); [self rebuildMenu]; }
 - (void)reloadThemes { ctrl.reloadThemes(); [self updateStatusIcon]; [self rebuildMenu]; }
+- (void)toggleStartup { ac::platform::setStartupEnabled(!ac::platform::queryStartupStatus().enabled); [self rebuildMenu]; }
+- (void)toggleHotReload { ctrl.setHotReloadEnabled(!ctrl.config().hotReload); [self rebuildMenu]; }
+- (void)doHotUpdate {
+    ac::platform::StagedUpdateInfo upd = ac::platform::detectStagedUpdate();
+    if (ac::platform::launchHotUpdate(upd.available ? upd.stagedExe : ac::platform::executablePath(),
+                                      upd.available ? upd.stagedThemesDir : std::filesystem::path{},
+                                      settingsWin && settingsWin.isVisible)) {
+        [NSApp terminate:nil];
+    }
+}
 - (void)togglePause {
     ctrl.togglePause();
     if (ctrl.config().paused) {
@@ -379,9 +540,22 @@ bool restoreSystemCursors() {
 }
 - (void)openSettingsPanel {
     if (!settingsWin) {
-        settingsPanel.init(790, 590);
+        NSScreen* scr = [NSScreen mainScreen];
+        NSRect vf = scr ? scr.visibleFrame : NSMakeRect(0, 0, 1920, 1040);
+        CGFloat sf = scr ? scr.backingScaleFactor : 1.0;
+        auto m = ac::ui::computeSettingsWindowMetrics(
+            static_cast<int>(vf.size.width),
+            static_cast<int>(vf.size.height),
+            1.0f);
+        settingsPanel.init(static_cast<int>(std::round(m.clientWidth * sf)),
+                           static_cast<int>(std::round(m.clientHeight * sf)),
+                           static_cast<float>(m.uiScale * sf));
+        NSRect wr = NSMakeRect(
+            vf.origin.x + (vf.size.width - m.clientWidth) * 0.5,
+            vf.origin.y + (vf.size.height - m.clientHeight) * 0.5,
+            m.clientWidth, m.clientHeight);
         settingsWin = [[NSWindow alloc]
-            initWithContentRect:NSMakeRect(220, 220, 790, 590)
+            initWithContentRect:wr
                       styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
                         backing:NSBackingStoreBuffered
                           defer:NO];
@@ -414,27 +588,11 @@ bool restoreSystemCursors() {
         }
     }
     if (settingsWin && settingsWin.isVisible) {
+        CGFloat sf = settingsWin.backingScaleFactor > 0.0 ? settingsWin.backingScaleFactor : 1.0;
         NSPoint wp = settingsWin.mouseLocationOutsideOfEventStream;
         NSRect cb = settingsWin.contentView.bounds;
-        settingsPanel.onMouseMove(static_cast<float>(wp.x), static_cast<float>(cb.size.height - wp.y));
+        settingsPanel.onMouseMove(static_cast<float>(wp.x * sf), static_cast<float>((cb.size.height - wp.y) * sf));
         settingsPanel.onMouseButton(0, (NSEvent.pressedMouseButtons & 1) != 0);
-        auto uFlags = settingsPanel.renderFrame(ctrl, dt);
-        if (uFlags.closeRequested) [settingsWin orderOut:nil];
-        if (uFlags.themeChanged || uFlags.reloadedThemes) { [self updateStatusIcon]; [self rebuildMenu]; }
-        if (uFlags.pointerModeChanged && ctrl.config().pointerMode == ac::PointerMode::KeepSystem) [self releaseCursor];
-        const auto& uc = settingsPanel.canvas();
-        NSData* copy = [NSData dataWithBytes:uc.data() length:uc.byteSize()];
-        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-        CGDataProviderRef prov = CGDataProviderCreateWithCFData((__bridge CFDataRef)copy);
-        CGBitmapInfo info = static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
-        CGImageRef cg = CGImageCreate(uc.width(), uc.height(), 8, 32, static_cast<size_t>(uc.width()) * 4, cs, info, prov, nullptr, false, kCGRenderingIntentDefault);
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        settingsWin.contentView.layer.contents = (__bridge id)cg;
-        [CATransaction commit];
-        if (cg) CGImageRelease(cg);
-        if (prov) CGDataProviderRelease(prov);
-        if (cs) CGColorSpaceRelease(cs);
     }
 
     if (ctrl.config().paused) return;
@@ -457,10 +615,15 @@ bool restoreSystemCursors() {
 }
 
 - (void)tick {
+    double now = ac::platform::steadySeconds();
+    double dt = ac::clampf(static_cast<float>(now - lastTick), 0.001f, 0.1f);
+    lastTick = now;
+
     if (settingsWin && settingsWin.isVisible) {
+        CGFloat sf = settingsWin.backingScaleFactor > 0.0 ? settingsWin.backingScaleFactor : 1.0;
         NSPoint wp = settingsWin.mouseLocationOutsideOfEventStream;
         NSRect cb = settingsWin.contentView.bounds;
-        settingsPanel.onMouseMove(static_cast<float>(wp.x), static_cast<float>(cb.size.height - wp.y));
+        settingsPanel.onMouseMove(static_cast<float>(wp.x * sf), static_cast<float>((cb.size.height - wp.y) * sf));
         settingsPanel.onMouseButton(0, (NSEvent.pressedMouseButtons & 1) != 0);
         auto uFlags = settingsPanel.renderFrame(ctrl, dt);
         if (uFlags.closeRequested) [settingsWin orderOut:nil];
@@ -482,9 +645,6 @@ bool restoreSystemCursors() {
     }
 
     if (ctrl.config().paused) return;
-    double now = ac::platform::steadySeconds();
-    double dt = ac::clampf(static_cast<float>(now - lastTick), 0.001f, 0.1f);
-    lastTick = now;
 
     CGFloat ph = [self primaryScreenHeight];
     NSPoint ml = NSEvent.mouseLocation;
@@ -528,6 +688,9 @@ bool restoreSystemCursors() {
     snap.dragReleasedJustNow = pendingDrop; snap.dragReleaseTime = dropTime;
     snap.leftClicked = pendingL; snap.rightClicked = pendingR; snap.middleClicked = pendingM;
     snap.clickCombo = clickCombo; snap.wheelDelta = pendingWheel;
+    // Note: CoreGraphics CGCursorIsVisible() reflects our own CGDisplayHideCursor call when active;
+    // external cursor hiding is detected in KeepSystem mode.
+    snap.systemCursorVisible = cursorHidden ? true : (CGCursorIsVisible() != 0);
     pendingL = pendingR = pendingM = pendingDrop = false; pendingWheel = 0;
 
     ac::FrameOutput fo = ctrl.stepAndRender(snap, dt);
@@ -539,17 +702,21 @@ bool restoreSystemCursors() {
     bool shouldKeepSystem = (ctrl.config().pointerMode == ac::PointerMode::KeepSystem) || remoteActive || awaitingLocalInput || !bgSupported;
     if (!shouldKeepSystem) {
         if (!cursorHidden) { cursorHidden = (CGDisplayHideCursor(CGMainDisplayID()) == kCGErrorSuccess); }
-        if (dragging) {
+        if (!snap.systemCursorVisible) {
             [dotPanel orderOut:nil];
         } else {
-            int dotSz = 32;
+            int dotSz = ac::computeRecommendedCursorSize(
+                static_cast<int>(std::round((monRect.right - monRect.left) * sf)),
+                static_cast<int>(std::round((monRect.bottom - monRect.top) * sf)),
+                static_cast<float>(sf), 0, ctrl.config().pointerScale);
+            ac::CursorSprite spr = ac::renderSemanticCursorSprite(
+                ac::SystemCursorSlot::Normal, ctrl.config().pointerMode, dotSz, ctrl.activeMeta().accentColor);
             ac::Canvas2D dotCanvas(dotSz, dotSz);
-            auto dotPx = (ctrl.config().pointerMode == ac::PointerMode::MiniArrow)
-                ? ac::Canvas2D::renderMiniArrowPixels(dotSz, ctrl.activeMeta().accentColor)
-                : ac::Canvas2D::renderAccentDotPixels(dotSz, ctrl.activeMeta().accentColor);
-            std::memcpy(dotCanvas.data(), dotPx.data(), dotPx.size());
-            int ox = (ctrl.config().pointerMode == ac::PointerMode::MiniArrow) ? 1 : dotSz / 2;
-            ac::platform::presentCanvasOnPanel(dotPanel, dotCanvas, static_cast<int>(cur.x - ox), static_cast<int>(cur.y - ox), 255, ph, 1.0);
+            std::memcpy(dotCanvas.data(), spr.pbgra.data(), spr.pbgra.size());
+            ac::platform::presentCanvasOnPanel(dotPanel, dotCanvas,
+                                               static_cast<int>(std::round(cur.x - spr.hotX / sf)),
+                                               static_cast<int>(std::round(cur.y - spr.hotY / sf)),
+                                               255, ph, sf);
         }
     } else {
         [self releaseCursor];
@@ -605,7 +772,34 @@ bool restoreSystemCursors() {
 namespace ac::platform {
 
 int runPlatformApp(const LaunchOptions& opts, int, char**) {
+    if (opts.applyUpdate) {
+        return runApplyUpdateWorker(opts.updateParentPid,
+                                    pathFromUtf8(opts.updateTargetExe),
+                                    pathFromUtf8(opts.updateStagedExe),
+                                    pathFromUtf8(opts.updateStagedThemes),
+                                    opts.updateRelaunchSettings);
+    }
     if (opts.restore) return restoreSystemCursors() ? 0 : 1;
+    if (opts.installStartup) {
+        std::string err;
+        bool ok = setStartupEnabled(true, &err);
+        std::cout << (ok ? "[SERVICE OK] startup enabled\n" : ("[SERVICE FAIL] " + err + "\n"));
+        return ok ? 0 : 1;
+    }
+    if (opts.uninstallStartup) {
+        std::string err;
+        bool ok = setStartupEnabled(false, &err);
+        std::cout << (ok ? "[SERVICE OK] startup disabled\n" : ("[SERVICE FAIL] " + err + "\n"));
+        return ok ? 0 : 1;
+    }
+    if (opts.startupStatus) {
+        StartupStatus st = queryStartupStatus();
+        std::cout << "[SERVICE STATUS] supported=" << (st.supported ? "yes" : "no")
+                  << " enabled=" << (st.enabled ? "yes" : "no")
+                  << " method=" << st.method
+                  << " target=" << st.target << "\n";
+        return 0;
+    }
 
     ControllerOptions cOpts{};
     cOpts.themeOverride = opts.themeOverride;
@@ -614,6 +808,7 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
     cOpts.fpsOverride = opts.fpsOverride;
     cOpts.pointerModeOverride = opts.pointerModeOverride;
     cOpts.configPath = (opts.benchmark || opts.selfTest || opts.listThemes) ? std::filesystem::path{} : defaultConfigPath();
+    cOpts.watchThemeDirs = (opts.benchmark || opts.selfTest || opts.listThemes) ? std::vector<std::filesystem::path>{} : themeSearchDirs();
     cOpts.pngDecoder = decodePngBytes;
     cOpts.registerThemesFn = registerAllThemes;
 

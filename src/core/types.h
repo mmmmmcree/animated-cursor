@@ -119,6 +119,16 @@ enum class PointerMode {
     KeepSystem = 2
 };
 
+enum class FollowMode {
+    Chase = 0,
+    Direct = 1
+};
+
+enum class RenderBackend : uint8_t {
+    Gpu = 0,
+    Cpu = 1
+};
+
 struct InputSnapshot {
     Vec2 cursorPos{};
     Vec2 delta{};
@@ -142,16 +152,20 @@ struct InputSnapshot {
 
     int wheelDelta = 0;
     bool shakeTriggered = false;
+    bool systemCursorVisible = true;
     CursorSemantic semanticCursor = CursorSemantic::Arrow;
 };
 
 struct LayerRequest {
     bool visible = false;
-    int width = 0;      // Logical DIP width (scaled by dpiScale for pixel buffer)
-    int height = 0;     // Logical DIP height
-    int screenX = 0;    // Top-left screen X in global top-left coordinates
-    int screenY = 0;    // Top-left screen Y in global top-left coordinates
+    int width = 0;            // Logical DIP width (scaled by dpiScale for pixel buffer)
+    int height = 0;           // Logical DIP height
+    int screenX = 0;          // Top-left screen X in global top-left coordinates (floored physical px)
+    int screenY = 0;          // Top-left screen Y in global top-left coordinates (floored physical px)
+    float subpixelX = 0.0f;   // Residual fractional logical offset X in [0, 1/dpiScale)
+    float subpixelY = 0.0f;   // Residual fractional logical offset Y in [0, 1/dpiScale)
     uint8_t alpha = 255;
+    bool pixelsDirty = true;  // False skips clear/render/memcpy when only position or nothing changed
 };
 
 } // namespace ac

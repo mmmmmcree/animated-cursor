@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(AnimatedCursor VERSION 1.0.0 LANGUAGES CXX)
+project(AnimatedCursor VERSION 1.1.0 LANGUAGES CXX)
 
 if(WIN32)
     enable_language(RC)
@@ -20,11 +20,16 @@ add_library(cursor_core STATIC
     src/core/config_store.cpp
     src/core/ani_loader.cpp
     src/core/particle_system.cpp
+    src/core/chase_physics.cpp
+    src/core/cursor_sprites.cpp
+    src/core/hot_reload.cpp
+    src/core/sdf_rig.cpp
     src/core/theme_registry.cpp
     src/core/app_controller.cpp
 )
 
 target_include_directories(cursor_core PUBLIC src)
+target_compile_definitions(cursor_core PUBLIC AC_APP_VERSION="${PROJECT_VERSION}")
 
 if(MSVC)
     target_compile_options(cursor_core PUBLIC /W4 /utf-8 /EHsc /permissive-)
@@ -47,20 +52,42 @@ endif()
 
 add_library(cursor_themes STATIC
     src/themes/register_themes.cpp
+    src/themes/humanoid/humanoid_sprite_pack.cpp
+    src/themes/humanoid/humanoid_props.cpp
+    src/themes/humanoid/humanoid_animator.cpp
+    src/themes/humanoid/humanoid_theme.cpp
+    src/themes/humanoid/humanoid_catalog.cpp
+    src/themes/agents/agent_theme.cpp
     src/themes/ani_anime/ani_anime_theme.cpp
     src/themes/anya/anya_theme.cpp
     src/themes/toothless/toothless_theme.cpp
+    src/themes/cat/cat_clips.cpp
     src/themes/cat/cat_theme.cpp
     src/themes/slime/slime_theme.cpp
 )
 
 target_link_libraries(cursor_themes PUBLIC cursor_core)
 
+if(WIN32)
+    add_library(cursor_gpu STATIC src/gpu/d3d12/d3d12_backend.cpp)
+    target_compile_definitions(cursor_gpu PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(cursor_gpu PUBLIC cursor_core imgui_core user32 gdi32)
+elseif(APPLE)
+    add_library(cursor_gpu STATIC src/gpu/metal/metal_backend.mm)
+    set_source_files_properties(src/gpu/metal/metal_backend.mm PROPERTIES
+        COMPILE_OPTIONS "-fobjc-arc;-std=c++20"
+    )
+    target_link_libraries(cursor_gpu PUBLIC cursor_core imgui_core "-framework Metal" "-framework QuartzCore" "-framework AppKit")
+else()
+    add_library(cursor_gpu STATIC src/gpu/vulkan/vulkan_backend.cpp)
+    target_link_libraries(cursor_gpu PUBLIC cursor_core imgui_core ${CMAKE_DL_LIBS})
+endif()
+
 add_library(cursor_ui STATIC
     src/ui/imgui_sw_renderer.cpp
     src/ui/settings_panel.cpp
 )
-target_link_libraries(cursor_ui PUBLIC cursor_themes cursor_core imgui_core)
+target_link_libraries(cursor_ui PUBLIC cursor_themes cursor_core cursor_gpu imgui_core)
 
 if(WIN32)
     add_library(cursor_platform STATIC
@@ -71,8 +98,8 @@ if(WIN32)
     )
     target_compile_definitions(cursor_platform PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(cursor_platform PUBLIC
-        cursor_ui cursor_themes cursor_core imgui_core
-        user32 gdi32 shell32 ole32 windowscodecs shcore
+        cursor_ui cursor_themes cursor_core cursor_gpu imgui_core
+        user32 gdi32 shell32 ole32 windowscodecs shcore advapi32 dwmapi winmm
     )
 elseif(APPLE)
     add_library(cursor_platform STATIC
@@ -82,7 +109,7 @@ elseif(APPLE)
         COMPILE_OPTIONS "-fobjc-arc;-std=c++20"
     )
     target_link_libraries(cursor_platform PUBLIC
-        cursor_ui cursor_themes cursor_core imgui_core
+        cursor_ui cursor_themes cursor_core cursor_gpu imgui_core
         "-framework Cocoa"
         "-framework QuartzCore"
         "-framework CoreGraphics"
@@ -94,7 +121,7 @@ else()
         src/platform/linux/linux_platform.cpp
     )
     target_link_libraries(cursor_platform PUBLIC
-        cursor_ui cursor_themes cursor_core imgui_core
+        cursor_ui cursor_themes cursor_core cursor_gpu imgui_core
         ${CMAKE_DL_LIBS} pthread
     )
 endif()
@@ -108,7 +135,7 @@ else()
     add_executable(AnimatedCursor src/app/main.cpp)
 endif()
 
-target_link_libraries(AnimatedCursor PRIVATE cursor_platform cursor_ui cursor_themes cursor_core imgui_core)
+target_link_libraries(AnimatedCursor PRIVATE cursor_platform cursor_ui cursor_themes cursor_core cursor_gpu imgui_core)
 
 if(MINGW)
     target_link_options(AnimatedCursor PRIVATE -municode)
@@ -122,7 +149,7 @@ add_custom_command(TARGET AnimatedCursor POST_BUILD
 )
 
 add_executable(core_tests tests/core_tests.cpp)
-target_link_libraries(core_tests PRIVATE cursor_platform cursor_ui cursor_themes cursor_core imgui_core)
+target_link_libraries(core_tests PRIVATE cursor_platform cursor_ui cursor_themes cursor_core cursor_gpu imgui_core)
 
 # Install & CPack Rules (used by GitHub Actions release builds)
 include(GNUInstallDirs)

@@ -1,5 +1,6 @@
 #include "register_themes.h"
 
+#include "agents/agent_theme.h"
 #include "ani_anime/ani_anime_theme.h"
 #include "anya/anya_theme.h"
 #include "cat/cat_theme.h"
@@ -43,6 +44,12 @@ void registerAllThemes(ThemeRegistry& registry) {
         SlimeTheme probe;
         registry.registerBuiltin(probe.metadata(), []() {
             return std::make_unique<SlimeTheme>();
+        });
+    }
+    for (AgentKind k : {AgentKind::Gemini, AgentKind::Claude, AgentKind::Codex, AgentKind::DeepSeek}) {
+        AgentTheme probe(k);
+        registry.registerBuiltin(probe.metadata(), [k]() {
+            return std::make_unique<AgentTheme>(k);
         });
     }
 

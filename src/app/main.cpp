@@ -20,7 +20,18 @@ ac::platform::LaunchOptions parseArgs(const std::vector<std::string>& args) {
         else if (a == "--restore") opts.restore = true;
         else if (a == "--list-themes") opts.listThemes = true;
         else if (a == "--x11-smoke") opts.x11Smoke = true;
-        else if (a == "--settings") opts.openSettings = true;
+        else if (a == "--open-settings" || a == "--settings") opts.openSettings = true;
+        else if (a == "--install-service" || a == "--install-startup") opts.installStartup = true;
+        else if (a == "--uninstall-service" || a == "--uninstall-startup") opts.uninstallStartup = true;
+        else if (a == "--service-status" || a == "--startup-status") opts.startupStatus = true;
+        else if (a == "--update-from" && i + 1 < args.size()) opts.updateFromPath = args[++i];
+        else if (a == "--apply-update" && i + 3 < args.size()) {
+            opts.applyUpdate = true;
+            opts.updateParentPid = static_cast<uint32_t>(std::strtoul(args[++i].c_str(), nullptr, 10));
+            opts.updateTargetExe = args[++i];
+            opts.updateStagedExe = args[++i];
+        } else if (a == "--themes" && i + 1 < args.size()) opts.updateStagedThemes = args[++i];
+        else if (a == "--relaunch-settings") opts.updateRelaunchSettings = true;
         else if (a == "--theme" && i + 1 < args.size()) opts.themeOverride = args[++i];
         else if (a == "--variant" && i + 1 < args.size()) opts.variantOverride = std::atoi(args[++i].c_str());
         else if (a == "--fps" && i + 1 < args.size()) opts.fpsOverride = std::atoi(args[++i].c_str());

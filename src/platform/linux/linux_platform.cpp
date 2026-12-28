@@ -11,8 +11,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <fstream>
 #include <iostream>
 #include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 
@@ -164,14 +167,22 @@ std::string getEnvUtf8(const char* name) {
     return v ? std::string(v) : std::string{};
 }
 
-std::filesystem::path executableDir() {
+std::filesystem::path executablePath() {
     char buf[4096]{};
     ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
     if (n > 0) {
         buf[n] = '\0';
-        return std::filesystem::path(buf).parent_path();
+        return std::filesystem::path(buf);
     }
-    return std::filesystem::current_path();
+    return std::filesystem::current_path() / "AnimatedCursor";
+}
+
+std::filesystem::path executableDir() {
+    return executablePath().parent_path();
+}
+
+std::filesystem::path updateStagingDir() {
+    return executableDir() / "update";
 }
 
 std::filesystem::path defaultConfigPath() {
@@ -205,8 +216,184 @@ bool restoreSystemCursors() {
     return true; // Linux backend uses click-through overlay dot rather than mutating global cursor theme.
 }
 
+StartupStatus queryStartupStatus() {
+    StartupStatus st{};
+    st.supported = true;
+    st.method = "systemd-user";
+    std::string home = getEnvUtf8("HOME");
+    if (home.empty()) return st;
+    std::filesystem::path unit = pathFromUtf8(home) / ".config" / "systemd" / "user" / "animated-cursor.service";
+    std::filesystem::path autoDesk = pathFromUtf8(home) / ".config" / "autostart" / "animated-cursor.desktop";
+    std::error_code ec;
+    st.enabled = std::filesystem::exists(unit, ec) || std::filesystem::exists(autoDesk, ec);
+    st.target = pathToUtf8(std::filesystem::exists(unit, ec) ? unit : autoDesk);
+    return st;
+}
+
+bool setStartupEnabled(bool enabled, std::string* errOut) {
+    std::string home = getEnvUtf8("HOME");
+    if (home.empty()) {
+        if (errOut) *errOut = "HOME not set";
+        return false;
+    }
+    std::filesystem::path unitDir = pathFromUtf8(home) / ".config" / "systemd" / "user";
+    std::filesystem::path autoDir = pathFromUtf8(home) / ".config" / "autostart";
+    std::filesystem::path unit = unitDir / "animated-cursor.service";
+    std::filesystem::path desk = autoDir / "animated-cursor.desktop";
+    std::error_code ec;
+    if (enabled) {
+        std::filesystem::create_directories(unitDir, ec);
+        std::filesystem::create_directories(autoDir, ec);
+        std::string exe = pathToUtf8(executablePath());
+        {
+            std::ofstream ofs(unit, std::ios::binary | std::ios::trunc);
+            if (!ofs.is_open()) { if (errOut) *errOut = "Cannot write systemd unit"; return false; }
+            ofs << "[Unit]\nDescription=AnimatedCursor Desktop Companion\nAfter=graphical-session.target\n\n"
+                << "[Service]\nExecStart=" << exe << "\nRestart=on-failure\nRestartSec=2\n\n"
+                << "[Install]\nWantedBy=graphical-session.target\n";
+        }
+        {
+            std::ofstream ofs(desk, std::ios::binary | std::ios::trunc);
+            if (ofs.is_open()) {
+                ofs << "[Desktop Entry]\nType=Application\nName=AnimatedCursor\nExec=" << exe
+                    << "\nX-GNOME-Autostart-enabled=true\n";
+            }
+        }
+        return true;
+    }
+    std::filesystem::remove(unit, ec);
+    std::filesystem::remove(desk, ec);
+    return true;
+}
+
+StagedUpdateInfo detectStagedUpdate() {
+    StagedUpdateInfo info{};
+    std::error_code ec;
+    std::filesystem::path cur = executablePath();
+    std::vector<std::filesystem::path> roots{updateStagingDir()};
+    std::string xdg = getEnvUtf8("XDG_DATA_HOME");
+    if (!xdg.empty()) roots.push_back(pathFromUtf8(xdg) / "animated-cursor" / "update");
+    for (const auto& dir : roots) {
+        std::filesystem::path cand = dir / "AnimatedCursor";
+        if (!std::filesystem::exists(cand, ec) || !std::filesystem::is_regular_file(cand, ec)) continue;
+        if (std::filesystem::equivalent(cand, cur, ec)) continue;
+        info.available = true;
+        info.stagedExe = cand;
+        if (std::filesystem::is_directory(dir / "themes", ec)) info.stagedThemesDir = dir / "themes";
+        return info;
+    }
+    return info;
+}
+
+bool launchHotUpdate(const std::filesystem::path& stagedExe,
+                     const std::filesystem::path& stagedThemesDir,
+                     bool relaunchSettings,
+                     std::string* errOut) {
+    std::error_code ec;
+    std::filesystem::path targetExe = executablePath();
+    std::filesystem::path srcExe = stagedExe.empty() ? targetExe : stagedExe;
+    if (!std::filesystem::exists(srcExe, ec)) {
+        if (errOut) *errOut = "Staged executable not found";
+        return false;
+    }
+    std::filesystem::path worker = std::filesystem::temp_directory_path(ec) / "animated_cursor_hotupdate";
+    std::filesystem::copy_file(srcExe, worker, std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {
+        if (errOut) *errOut = "Failed staging POSIX hot update worker";
+        return false;
+    }
+    chmod(worker.c_str(), 0755);
+    pid_t pid = fork();
+    if (pid < 0) {
+        if (errOut) *errOut = "fork failed";
+        return false;
+    }
+    if (pid == 0) {
+        setsid();
+        std::string ppid = std::to_string(getppid());
+        std::vector<std::string> args = {worker.string(), "--apply-update", ppid, targetExe.string(), srcExe.string()};
+        if (!stagedThemesDir.empty()) { args.push_back("--themes"); args.push_back(stagedThemesDir.string()); }
+        if (relaunchSettings) args.push_back("--relaunch-settings");
+        std::vector<char*> argv;
+        for (auto& s : args) argv.push_back(s.data());
+        argv.push_back(nullptr);
+        execv(worker.c_str(), argv.data());
+        _exit(127);
+    }
+    return true;
+}
+
+int runApplyUpdateWorker(uint32_t parentPid,
+                         const std::filesystem::path& targetExe,
+                         const std::filesystem::path& stagedExe,
+                         const std::filesystem::path& stagedThemesDir,
+                         bool relaunchSettings) {
+    if (parentPid > 0) {
+        for (int i = 0; i < 100 && kill(static_cast<pid_t>(parentPid), 0) == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    }
+    std::error_code ec;
+    bool sameFile = std::filesystem::exists(targetExe, ec) && std::filesystem::exists(stagedExe, ec) &&
+                    std::filesystem::equivalent(targetExe, stagedExe, ec);
+    ec.clear();
+    if (!sameFile && std::filesystem::exists(stagedExe, ec)) {
+        std::filesystem::path tmpDst = targetExe;
+        tmpDst += ".new";
+        std::filesystem::copy_file(stagedExe, tmpDst, std::filesystem::copy_options::overwrite_existing, ec);
+        chmod(tmpDst.c_str(), 0755);
+        if (!ec) std::filesystem::rename(tmpDst, targetExe, ec);
+    }
+    if (!stagedThemesDir.empty() && std::filesystem::is_directory(stagedThemesDir, ec)) {
+        std::filesystem::copy(stagedThemesDir, targetExe.parent_path() / "themes",
+                              std::filesystem::copy_options::recursive |
+                              std::filesystem::copy_options::overwrite_existing, ec);
+    }
+    if (relaunchSettings) execl(targetExe.c_str(), targetExe.c_str(), "--settings", static_cast<char*>(nullptr));
+    else execl(targetExe.c_str(), targetExe.c_str(), static_cast<char*>(nullptr));
+    return 1;
+}
+
 int runPlatformApp(const LaunchOptions& opts, int, char**) {
+    if (opts.applyUpdate) {
+        return runApplyUpdateWorker(opts.updateParentPid,
+                                    pathFromUtf8(opts.updateTargetExe),
+                                    pathFromUtf8(opts.updateStagedExe),
+                                    pathFromUtf8(opts.updateStagedThemes),
+                                    opts.updateRelaunchSettings);
+    }
     if (opts.restore) return 0;
+    if (opts.installStartup) {
+        std::string err;
+        bool ok = setStartupEnabled(true, &err);
+        std::cout << (ok ? "[SERVICE OK] startup enabled\n" : ("[SERVICE FAIL] " + err + "\n"));
+        return ok ? 0 : 1;
+    }
+    if (opts.uninstallStartup) {
+        std::string err;
+        bool ok = setStartupEnabled(false, &err);
+        std::cout << (ok ? "[SERVICE OK] startup disabled\n" : ("[SERVICE FAIL] " + err + "\n"));
+        return ok ? 0 : 1;
+    }
+    if (opts.startupStatus) {
+        StartupStatus st = queryStartupStatus();
+        std::cout << "[SERVICE STATUS] supported=" << (st.supported ? "yes" : "no")
+                  << " enabled=" << (st.enabled ? "yes" : "no")
+                  << " method=" << st.method
+                  << " target=" << st.target << "\n";
+        return 0;
+    }
+    if (!opts.updateFromPath.empty()) {
+        std::error_code ec;
+        std::filesystem::path src = pathFromUtf8(opts.updateFromPath);
+        std::filesystem::path stagedExe = std::filesystem::is_directory(src, ec) ? (src / "AnimatedCursor") : src;
+        std::filesystem::path stagedThemes = (std::filesystem::is_directory(src, ec) && std::filesystem::is_directory(src / "themes", ec))
+            ? (src / "themes") : std::filesystem::path{};
+        std::string err;
+        bool ok = launchHotUpdate(stagedExe, stagedThemes, opts.openSettings, &err);
+        std::cout << (ok ? "[UPDATE OK] launched hot update worker\n" : ("[UPDATE FAIL] " + err + "\n"));
+        return ok ? 0 : 1;
+    }
 
     ControllerOptions cOpts{};
     cOpts.themeOverride = opts.themeOverride;
@@ -216,6 +403,8 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
     cOpts.pointerModeOverride = opts.pointerModeOverride;
     cOpts.configPath = (opts.benchmark || opts.selfTest || opts.listThemes || opts.x11Smoke)
         ? std::filesystem::path{} : defaultConfigPath();
+    cOpts.watchThemeDirs = (opts.benchmark || opts.selfTest || opts.listThemes || opts.x11Smoke)
+        ? std::vector<std::filesystem::path>{} : themeSearchDirs();
     cOpts.pngDecoder = decodePngBytes;
     cOpts.registerThemesFn = registerAllThemes;
 
@@ -349,7 +538,27 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
     auto toggleSettingsWin = [&]() {
         if (!x.XCreateSimpleWindow || !x.XSelectInput) return;
         if (!settingsWin) {
-            settingsWin = x.XCreateSimpleWindow(dpy, root, 220, 140, 790, 590, 0, 0, 0xFF1C1923UL);
+            int monW = 1920, monH = 1080;
+            linux_x11::XWindowAttributes attr{};
+            if (x.XGetWindowAttributes && x.XGetWindowAttributes(dpy, root, &attr)) {
+                monW = attr.width;
+                monH = attr.height;
+            }
+            float dpiScale = 1.0f;
+            if (const char* gs = std::getenv("GDK_SCALE")) {
+                float v = static_cast<float>(std::atof(gs));
+                if (v >= 0.75f && v <= 3.5f) dpiScale = v;
+            } else if (const char* qs = std::getenv("QT_SCALE_FACTOR")) {
+                float v = static_cast<float>(std::atof(qs));
+                if (v >= 0.75f && v <= 3.5f) dpiScale = v;
+            }
+            auto m = ui::computeSettingsWindowMetrics(monW, monH, dpiScale);
+            int sx = std::max(0, (monW - m.clientWidth) / 2);
+            int sy = std::max(0, (monH - m.clientHeight) / 2);
+            settingsWin = x.XCreateSimpleWindow(dpy, root, sx, sy,
+                                                static_cast<unsigned int>(m.clientWidth),
+                                                static_cast<unsigned int>(m.clientHeight),
+                                                0, 0, 0xFF1C1923UL);
             if (!settingsWin) return;
             if (x.XStoreName) x.XStoreName(dpy, settingsWin, "AnimatedCursor Settings (Dear ImGui)");
             x.XSelectInput(dpy, settingsWin,
@@ -357,7 +566,7 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
                 linux_x11::kPointerMotionMask | linux_x11::kStructureNotifyMask);
             if (x.XSetWMProtocols && wmDelete) x.XSetWMProtocols(dpy, settingsWin, &wmDelete, 1);
             settingsGc = x.XCreateGC(dpy, settingsWin, 0, nullptr);
-            settingsPanel.init(790, 590);
+            settingsPanel.init(m.clientWidth, m.clientHeight, m.uiScale);
         }
         settingsVisible = !settingsVisible;
         if (settingsVisible) x.XMapWindow(dpy, settingsWin);
@@ -416,8 +625,18 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
         double dt = clampf(static_cast<float>(now - lastTick), 0.001f, 0.1f);
         lastTick = now;
 
+        ctrl.pollHotReload(now);
+
         if (settingsVisible && settingsWin && settingsGc) {
             auto uFlags = settingsPanel.renderFrame(ctrl, dt);
+            if (uFlags.hotUpdateRequested) {
+                StagedUpdateInfo upd = detectStagedUpdate();
+                std::string err;
+                if (launchHotUpdate(upd.available ? upd.stagedExe : executablePath(),
+                                    upd.available ? upd.stagedThemesDir : std::filesystem::path{}, true, &err)) {
+                    g_quit = 1;
+                }
+            }
             if (uFlags.closeRequested) {
                 settingsVisible = false;
                 x.XUnmapWindow(dpy, settingsWin);
@@ -441,7 +660,7 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
             linux_x11::Window rw = 0, cw = 0;
             int rx = 0, ry = 0, wx = 0, wy = 0;
             unsigned int mask = 0;
-            x.XQueryPointer(dpy, root, &rw, &cw, &rx, &ry, &wx, &wy, &mask);
+            int onRoot = x.XQueryPointer(dpy, root, &rw, &cw, &rx, &ry, &wx, &wy, &mask);
 
             Vec2 cur{static_cast<float>(rx), static_cast<float>(ry)};
             if (!hasPos) { lastPos = cur; hasPos = true; lastMove = now; }
@@ -484,6 +703,25 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
             snap.dragReleasedJustNow = dropped; snap.dragReleaseTime = dropTime;
             snap.leftClicked = leftClick; snap.rightClicked = rightClick; snap.middleClicked = midClick;
             snap.clickCombo = clickCombo;
+            bool cursorVis = true;
+            if (x.XFixesGetCursorImage && x.XFree) {
+                linux_x11::XFixesCursorImage* ci = x.XFixesGetCursorImage(dpy);
+                if (!ci) {
+                    cursorVis = false;
+                } else {
+                    bool anyOpaque = false;
+                    size_t cnt = static_cast<size_t>(ci->width) * ci->height;
+                    if (ci->pixels && cnt > 0) {
+                        for (size_t i = 0; i < cnt; ++i) {
+                            if ((ci->pixels[i] >> 24) != 0) { anyOpaque = true; break; }
+                        }
+                    }
+                    cursorVis = anyOpaque;
+                    x.XFree(ci);
+                }
+            }
+            (void)onRoot;
+            snap.systemCursorVisible = cursorVis;
 
             FrameOutput fo = ctrl.stepAndRender(snap, dt);
             if (fo.propReq.visible) propWin.present(ctrl.propCanvas(), fo.propReq.screenX, fo.propReq.screenY, fo.propReq.alpha);
