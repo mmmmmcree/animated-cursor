@@ -4,6 +4,7 @@
 #include "config_store.h"
 #include "hot_reload.h"
 #include "theme_registry.h"
+#include "gpu/gpu_types.h"
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -88,7 +89,7 @@ public:
     const Canvas2D& charCanvas() const { return charCanvas_; }
     const Canvas2D& propCanvas() const { return propCanvas_; }
     const gpu::GpuFrameScene& charGpuScene() const { return charGpuScene_; }
-    bool hasCharGpuScene() const { return charGpuScene_.hasVolumetricScene; }
+    bool hasCharGpuScene() const { return charGpuScene_.hasDrawableContent(); }
     const PngDecodeFn& pngDecoder() const { return opts_.pngDecoder; }
 
     int runSelfTest() const;

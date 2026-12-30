@@ -30,7 +30,8 @@ bool isWatchedExt(const std::filesystem::path& p) {
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
     });
-    return ext == ".ini" || ext == ".ani" || ext == ".cur" || ext == ".png";
+    return ext == ".ini" || ext == ".ani" || ext == ".cur" || ext == ".png" ||
+           ext == ".glb" || ext == ".vrm";
 }
 
 int64_t fileMtimeNs(const std::filesystem::path& p, std::error_code& ec) {

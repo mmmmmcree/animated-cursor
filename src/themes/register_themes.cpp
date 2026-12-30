@@ -2,10 +2,10 @@
 
 #include "agents/agent_theme.h"
 #include "ani_anime/ani_anime_theme.h"
-#include "anya/anya_theme.h"
 #include "cat/cat_theme.h"
+#include "dog/dog_theme.h"
+#include "model3d/model3d_theme.h"
 #include "platform/platform.h"
-#include "slime/slime_theme.h"
 #include "toothless/toothless_theme.h"
 #include <memory>
 
@@ -21,11 +21,24 @@ void registerAllThemes(ThemeRegistry& registry) {
             outMeta = spec.meta;
             return std::make_unique<AniAnimeTheme>(std::move(spec));
         });
+    registry.setExternalModelLoader(
+        [](const std::filesystem::path& modelPath, ThemeMetadata& outMeta) -> std::unique_ptr<ITheme> {
+            if (!Model3DTheme::probeModelFile(modelPath, outMeta)) {
+                return nullptr;
+            }
+            return std::make_unique<Model3DTheme>(modelPath, outMeta.id, outMeta.displayName, outMeta.accentColor, false);
+        });
 
     {
-        AnyaTheme probe;
+        CatTheme probe;
         registry.registerBuiltin(probe.metadata(), []() {
-            return std::make_unique<AnyaTheme>();
+            return std::make_unique<CatTheme>();
+        });
+    }
+    {
+        DogTheme probe;
+        registry.registerBuiltin(probe.metadata(), []() {
+            return std::make_unique<DogTheme>();
         });
     }
     {
@@ -35,21 +48,9 @@ void registerAllThemes(ThemeRegistry& registry) {
         });
     }
     {
-        CatTheme probe;
+        AgentTheme probe(AgentKind::DeepSeek);
         registry.registerBuiltin(probe.metadata(), []() {
-            return std::make_unique<CatTheme>();
-        });
-    }
-    {
-        SlimeTheme probe;
-        registry.registerBuiltin(probe.metadata(), []() {
-            return std::make_unique<SlimeTheme>();
-        });
-    }
-    for (AgentKind k : {AgentKind::Gemini, AgentKind::Claude, AgentKind::Codex, AgentKind::DeepSeek}) {
-        AgentTheme probe(k);
-        registry.registerBuiltin(probe.metadata(), [k]() {
-            return std::make_unique<AgentTheme>(k);
+            return std::make_unique<AgentTheme>(AgentKind::DeepSeek);
         });
     }
 

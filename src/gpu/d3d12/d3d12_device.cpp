@@ -3,7 +3,15 @@
 #ifdef _WIN32
 
 #include "d3d12_device.h"
+#include "d3d12_dog_sdf3d_shader.h"
+#include "d3d12_mesh3d_shaders.h"
 #include "d3d12_shaders.h"
+#ifdef AC_HAS_PRECOMPILED_DOG_SDF3D
+#include "dog_sdf3d_vs_dxbc.h"
+#include "dog_sdf3d_ps_dxbc.h"
+#else
+#include "dog_sdf3d_hlsl_fallback.h"
+#endif
 
 #include "core/math_utils.h"
 #include "imgui.h"
@@ -11,6 +19,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 
 namespace ac::gpu::d3d12_detail {
@@ -44,6 +53,7 @@ D3D12GpuDevice::~D3D12GpuDevice() {
         waitForGpuIdle();
     }
     textures_.clear();
+    meshes3D_.clear();
     retiredResources_.clear();
     retiredSrvs_.clear();
     for (auto& bufList : frameStagingBuffers_) bufList.clear();
@@ -198,68 +208,22 @@ bool D3D12GpuDevice::init() {
     return available_;
 }
 
-bool D3D12GpuDevice::compilePipelines() {
-    D3D12_DESCRIPTOR_RANGE r0{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
-    D3D12_DESCRIPTOR_RANGE r1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
-
-    D3D12_ROOT_PARAMETER params[3]{};
-    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-    params[0].Descriptor.ShaderRegister = 0;
-    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-
-    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[1].DescriptorTable = {1, &r0};
-    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-
-    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[2].DescriptorTable = {1, &r1};
-    params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-
-    D3D12_STATIC_SAMPLER_DESC samplers[2]{};
-    samplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-    samplers[0].AddressU = samplers[0].AddressV = samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[0].ShaderRegister = 0;
-    samplers[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    samplers[1].Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
-    samplers[1].AddressU = samplers[1].AddressV = samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[1].ShaderRegister = 1;
-    samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-
-    D3D12_ROOT_SIGNATURE_DESC rsd{};
-    rsd.NumParameters = 3;
-    rsd.pParameters = params;
-    rsd.NumStaticSamplers = 2;
-    rsd.pStaticSamplers = samplers;
-    rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
-
-    using FnSerSig = HRESULT(WINAPI*)(const D3D12_ROOT_SIGNATURE_DESC*, D3D_ROOT_SIGNATURE_VERSION, ID3DBlob**, ID3DBlob**);
-    auto serSig = reinterpret_cast<FnSerSig>(GetProcAddress(dlls_.d3d12, "D3D12SerializeRootSignature"));
-    if (!serSig) return false;
-
-    ComPtr<ID3DBlob> sigBlob, errBlob;
-    if (FAILED(serSig(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob))) return false;
-    if (FAILED(device_->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&rootSig_)))) {
-        return false;
-    }
-
-    auto compile = [&](const char* src, const char* target) -> ComPtr<ID3DBlob> {
-        ComPtr<ID3DBlob> blob, err;
-        UINT flags = D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_STRICTNESS;
-        if (FAILED(dlls_.compile(src, std::strlen(src), nullptr, nullptr, nullptr, "main", target, flags, 0, &blob, &err))) {
-            return nullptr;
+ComPtr<ID3DBlob> D3D12GpuDevice::compileShader(const char* src, const char* target, UINT optFlag, const char* entry) const {
+    ComPtr<ID3DBlob> blob, err;
+    const UINT flags = optFlag | D3DCOMPILE_ENABLE_STRICTNESS;
+    if (FAILED(dlls_.compile(src, std::strlen(src), nullptr, nullptr, nullptr, entry, target, flags, 0, &blob, &err))) {
+        if (err && err->GetBufferPointer()) {
+            OutputDebugStringA(static_cast<const char*>(err->GetBufferPointer()));
         }
-        return blob;
-    };
+        return nullptr;
+    }
+    return blob;
+}
 
-    auto fsVs = compile(kFullscreenVs, "vs_5_0");
-    auto shPs = compile(kShadowPs, "ps_5_0");
-    auto ptPs = compile(kParticlePs, "ps_5_0");
-    auto vlVs = compile(kVolumetricVs, "vs_5_0");
-    auto vlPs = compile(kVolumetricPs, "ps_5_0");
-    auto uiVs = compile(kUiVs, "vs_5_0");
-    auto uiPs = compile(kUiPs, "ps_5_0");
-    if (!fsVs || !shPs || !ptPs || !vlVs || !vlPs || !uiVs || !uiPs) return false;
-
+bool D3D12GpuDevice::createGraphicsPso(D3D12_SHADER_BYTECODE vs, D3D12_SHADER_BYTECODE ps,
+                                       const D3D12_INPUT_ELEMENT_DESC* elems, UINT numElems,
+                                       D3D12_CULL_MODE cullMode, bool depthEnable, bool frontCcw,
+                                       ComPtr<ID3D12PipelineState>& out) {
     D3D12_BLEND_DESC blend{};
     blend.RenderTarget[0].BlendEnable = TRUE;
     blend.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
@@ -272,24 +236,148 @@ bool D3D12GpuDevice::compilePipelines() {
 
     D3D12_RASTERIZER_DESC rast{};
     rast.FillMode = D3D12_FILL_MODE_SOLID;
-    rast.CullMode = D3D12_CULL_MODE_NONE;
-    rast.DepthClipEnable = FALSE;
+    rast.CullMode = cullMode;
+    rast.FrontCounterClockwise = frontCcw ? TRUE : FALSE;
+    rast.DepthClipEnable = depthEnable ? TRUE : FALSE;
+
+    D3D12_DEPTH_STENCIL_DESC ds{};
+    ds.DepthEnable = depthEnable ? TRUE : FALSE;
+    ds.DepthWriteMask = depthEnable ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
+    ds.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+    ds.StencilEnable = FALSE;
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+    pd.pRootSignature = rootSig_.Get();
+    pd.VS = vs;
+    pd.PS = ps;
+    pd.BlendState = blend;
+    pd.SampleMask = UINT_MAX;
+    pd.RasterizerState = rast;
+    pd.DepthStencilState = ds;
+    pd.InputLayout = {elems, numElems};
+    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pd.NumRenderTargets = 1;
+    pd.RTVFormats[0] = DXGI_FORMAT_B8G8R8A8_UNORM;
+    pd.DSVFormat = depthEnable ? DXGI_FORMAT_D32_FLOAT : DXGI_FORMAT_UNKNOWN;
+    pd.SampleDesc.Count = 1;
+    const HRESULT hr = device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&out));
+    if (FAILED(hr)) {
+        checkDeviceLost(hr);
+        OutputDebugStringA("D3D12GpuDevice::createGraphicsPso failed\n");
+        return false;
+    }
+    return true;
+}
+
+bool D3D12GpuDevice::createGraphicsPso(ID3DBlob* vs, ID3DBlob* ps, const D3D12_INPUT_ELEMENT_DESC* elems, UINT numElems,
+                                       D3D12_CULL_MODE cullMode, bool depthEnable, bool frontCcw,
+                                       ComPtr<ID3D12PipelineState>& out) {
+    return createGraphicsPso({vs->GetBufferPointer(), vs->GetBufferSize()},
+                             {ps->GetBufferPointer(), ps->GetBufferSize()},
+                             elems, numElems, cullMode, depthEnable, frontCcw, out);
+}
+
+bool D3D12GpuDevice::ensureDogSdf3DPipeline() {
+    if (psoDogSdf3D_) return true;
+    if (dogSdf3DCompileFailed_ || deviceLost_ || !device_ || !rootSig_) return false;
+#ifdef AC_HAS_PRECOMPILED_DOG_SDF3D
+    const D3D12_SHADER_BYTECODE vs{kDogSdf3DVsDxbc, sizeof(kDogSdf3DVsDxbc)};
+    const D3D12_SHADER_BYTECODE ps{kDogSdf3DPsDxbc, sizeof(kDogSdf3DPsDxbc)};
+    if (!createGraphicsPso(vs, ps, nullptr, 0, D3D12_CULL_MODE_NONE, false, false, psoDogSdf3D_)) {
+        if (!deviceLost_) dogSdf3DCompileFailed_ = true;
+        return false;
+    }
+#else
+    // Runtime fallback uses -O1 (instead of build-time /O3 DXBC) to cut first-frame FXC compile stall.
+    auto dogVs = compileShader(kDogSdf3DHlsl, "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, "vsMain");
+    auto dogPs = compileShader(kDogSdf3DHlsl, "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, "psMain");
+    if (!dogVs || !dogPs ||
+        !createGraphicsPso(dogVs.Get(), dogPs.Get(), nullptr, 0, D3D12_CULL_MODE_NONE, false, false, psoDogSdf3D_)) {
+        if (!deviceLost_) dogSdf3DCompileFailed_ = true;
+        return false;
+    }
+#endif
+    return true;
+}
+
+bool D3D12GpuDevice::compilePipelines() {
+    D3D12_DESCRIPTOR_RANGE r0{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
+    D3D12_DESCRIPTOR_RANGE r1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
+
+    D3D12_ROOT_PARAMETER params[4]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    params[0].Descriptor.ShaderRegister = 0;
+    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    params[1].Descriptor.ShaderRegister = 1;
+    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+
+    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[2].DescriptorTable = {1, &r0};
+    params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[3].DescriptorTable = {1, &r1};
+    params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    D3D12_STATIC_SAMPLER_DESC samplers[2]{};
+    samplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    samplers[0].AddressU = samplers[0].AddressV = samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[0].ShaderRegister = 0;
+    samplers[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    samplers[1].Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+    samplers[1].AddressU = samplers[1].AddressV = samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[1].ShaderRegister = 1;
+    samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    D3D12_ROOT_SIGNATURE_DESC rsd{};
+    rsd.NumParameters = 4;
+    rsd.pParameters = params;
+    rsd.NumStaticSamplers = 2;
+    rsd.pStaticSamplers = samplers;
+    rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+
+    using FnSerSig = HRESULT(WINAPI*)(const D3D12_ROOT_SIGNATURE_DESC*, D3D_ROOT_SIGNATURE_VERSION, ID3DBlob**, ID3DBlob**);
+    auto serSig = reinterpret_cast<FnSerSig>(GetProcAddress(dlls_.d3d12, "D3D12SerializeRootSignature"));
+    if (!serSig) return false;
+
+    ComPtr<ID3DBlob> sigBlob, errBlob;
+    if (FAILED(serSig(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob))) {
+        if (errBlob && errBlob->GetBufferPointer()) {
+            OutputDebugStringA(static_cast<const char*>(errBlob->GetBufferPointer()));
+        }
+        return false;
+    }
+    if (FAILED(device_->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&rootSig_)))) {
+        return false;
+    }
+
+    auto compile = [&](const char* src, const char* target) -> ComPtr<ID3DBlob> {
+        return compileShader(src, target, D3DCOMPILE_OPTIMIZATION_LEVEL1);
+    };
+
+    auto fsVs = compile(kFullscreenVs, "vs_5_0");
+    auto shPs = compile(kShadowPs, "ps_5_0");
+    auto ptPs = compile(kParticlePs, "ps_5_0");
+    auto vlVs = compile(kVolumetricVs, "vs_5_0");
+    auto vlPs = compile(kVolumetricPs, "ps_5_0");
+    auto uiVs = compile(kUiVs, "vs_5_0");
+    auto uiPs = compile(kUiPs, "ps_5_0");
+    auto m2Vs = compile(kMesh2DVs, "vs_5_0");
+    auto m2Ps = compile(kMesh2DPs, "ps_5_0");
+    auto m3Vs = compile(kMesh3DVs, "vs_5_0");
+    auto m3OutlinePs = compile(kMesh3DOutlinePs, "ps_5_0");
+    auto m3ToonPs = compile(kMesh3DToonPs, "ps_5_0");
+    if (!fsVs || !shPs || !ptPs || !vlVs || !vlPs || !uiVs || !uiPs ||
+        !m2Vs || !m2Ps || !m3Vs || !m3OutlinePs || !m3ToonPs) {
+        return false;
+    }
 
     auto makePso = [&](ID3DBlob* vs, ID3DBlob* ps, const D3D12_INPUT_ELEMENT_DESC* elems, UINT numElems,
+                       D3D12_CULL_MODE cullMode, bool depthEnable, bool frontCcw,
                        ComPtr<ID3D12PipelineState>& out) -> bool {
-        D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
-        pd.pRootSignature = rootSig_.Get();
-        pd.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
-        pd.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
-        pd.BlendState = blend;
-        pd.SampleMask = UINT_MAX;
-        pd.RasterizerState = rast;
-        pd.InputLayout = {elems, numElems};
-        pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-        pd.NumRenderTargets = 1;
-        pd.RTVFormats[0] = DXGI_FORMAT_B8G8R8A8_UNORM;
-        pd.SampleDesc.Count = 1;
-        return SUCCEEDED(device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&out)));
+        return createGraphicsPso(vs, ps, elems, numElems, cullMode, depthEnable, frontCcw, out);
     };
 
     D3D12_INPUT_ELEMENT_DESC uiElems[3] = {
@@ -297,11 +385,27 @@ bool D3D12GpuDevice::compilePipelines() {
         {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, static_cast<UINT>(offsetof(ImDrawVert, uv)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"COLOR",    0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, static_cast<UINT>(offsetof(ImDrawVert, col)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}
     };
+    D3D12_INPUT_ELEMENT_DESC mesh2DElems[2] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, static_cast<UINT>(offsetof(GpuMesh2DVert, x)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, static_cast<UINT>(offsetof(GpuMesh2DVert, u)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}
+    };
+    D3D12_INPUT_ELEMENT_DESC mesh3DElems[5] = {
+        {"POSITION",     0, DXGI_FORMAT_R32G32B32_FLOAT,    0, static_cast<UINT>(offsetof(GpuVertex3D, px)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"NORMAL",       0, DXGI_FORMAT_R32G32B32_FLOAT,    0, static_cast<UINT>(offsetof(GpuVertex3D, nx)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD",     0, DXGI_FORMAT_R32G32_FLOAT,       0, static_cast<UINT>(offsetof(GpuVertex3D, u)),  D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"BLENDINDICES", 0, DXGI_FORMAT_R8G8B8A8_UINT,      0, static_cast<UINT>(offsetof(GpuVertex3D, j)),  D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"BLENDWEIGHT",  0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, static_cast<UINT>(offsetof(GpuVertex3D, w)),  D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}
+    };
 
-    return makePso(fsVs.Get(), shPs.Get(), nullptr, 0, psoShadow_) &&
-           makePso(fsVs.Get(), ptPs.Get(), nullptr, 0, psoParticle_) &&
-           makePso(vlVs.Get(), vlPs.Get(), nullptr, 0, psoVolumetric_) &&
-           makePso(uiVs.Get(), uiPs.Get(), uiElems, 3, psoUi_);
+    // glTF 2.0 uses CCW front-facing winding; FrontCounterClockwise=TRUE keeps toon front faces and culls them for back-face outline extrusion.
+    return makePso(fsVs.Get(), shPs.Get(), nullptr, 0, D3D12_CULL_MODE_NONE, false, false, psoShadow_) &&
+           makePso(fsVs.Get(), ptPs.Get(), nullptr, 0, D3D12_CULL_MODE_NONE, false, false, psoParticle_) &&
+           makePso(vlVs.Get(), vlPs.Get(), nullptr, 0, D3D12_CULL_MODE_NONE, false, false, psoVolumetric_) &&
+           makePso(uiVs.Get(), uiPs.Get(), uiElems, 3, D3D12_CULL_MODE_NONE, false, false, psoUi_) &&
+           makePso(m2Vs.Get(), m2Ps.Get(), mesh2DElems, 2, D3D12_CULL_MODE_NONE, false, false, psoMesh2D_) &&
+           makePso(m3Vs.Get(), m3OutlinePs.Get(), mesh3DElems, 5, D3D12_CULL_MODE_FRONT, true, true, psoMesh3DOutline_) &&
+           makePso(m3Vs.Get(), m3ToonPs.Get(), mesh3DElems, 5, D3D12_CULL_MODE_BACK, true, true, psoMesh3DToon_) &&
+           makePso(m3Vs.Get(), m3ToonPs.Get(), mesh3DElems, 5, D3D12_CULL_MODE_NONE, true, true, psoMesh3DToonDoubleSided_);
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE D3D12GpuDevice::srvGpuHandle(uint32_t slot) const {
@@ -379,7 +483,7 @@ void D3D12GpuDevice::waitForFence(uint64_t targetVal) {
     }
 }
 
-void D3D12GpuDevice::waitForGpuIdle() {
+void D3D12GpuDevice::waitForGpuIdleInternal(bool clearActiveStaging) {
     if (deviceLost_ || !queue_ || !fence_ || !fenceEvent_) return;
     ++fenceValue_;
     const HRESULT hr = queue_->Signal(fence_.Get(), fenceValue_);
@@ -389,7 +493,17 @@ void D3D12GpuDevice::waitForGpuIdle() {
     }
     waitForFence(fenceValue_);
     reclaimRetired();
-    for (auto& bufList : frameStagingBuffers_) bufList.clear();
+    if (clearActiveStaging) {
+        for (auto& bufList : frameStagingBuffers_) bufList.clear();
+    } else {
+        for (size_t i = 0; i < std::size(frameStagingBuffers_); ++i) {
+            if (static_cast<int>(i) != frameIdx_) frameStagingBuffers_[i].clear();
+        }
+    }
+}
+
+void D3D12GpuDevice::waitForGpuIdle() {
+    waitForGpuIdleInternal(true);
 }
 
 bool D3D12GpuDevice::beginFrame(ID3D12GraphicsCommandList*& outCmd) {
@@ -564,7 +678,7 @@ CachedTex* D3D12GpuDevice::ensureTexture(uint64_t key, int w, int h, DXGI_FORMAT
             slot = allocSrvSlot();
         }
         if (slot >= kMaxSrvDescriptors) {
-            trimUnusedTextures();
+            trimUnusedTexturesInternal(false);
             slot = allocSrvSlot();
             if (slot >= kMaxSrvDescriptors) return nullptr;
         }
@@ -655,9 +769,9 @@ void D3D12GpuDevice::releaseTexture(uint64_t key, bool gpuIsIdle) {
     textures_.erase(it);
 }
 
-void D3D12GpuDevice::trimUnusedTextures() {
+void D3D12GpuDevice::trimUnusedTexturesInternal(bool clearActiveStaging) {
     if (deviceLost_) return;
-    waitForGpuIdle();
+    waitForGpuIdleInternal(clearActiveStaging);
     for (auto it = textures_.begin(); it != textures_.end();) {
         const bool keep = (it->first == kWhiteTexKey) ||
                           (it->first >= kPrivateTexKeyBase) ||
@@ -670,10 +784,307 @@ void D3D12GpuDevice::trimUnusedTextures() {
             ++it;
         }
     }
+    for (auto it = meshes3D_.begin(); it != meshes3D_.end();) {
+        if (frameCounter_ - it->second.lastUsedFrame >= 4) {
+            retireResource(std::move(it->second.vb), fenceValue_);
+            retireResource(std::move(it->second.ib), fenceValue_);
+            it = meshes3D_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     reclaimRetired();
 }
 
+void D3D12GpuDevice::trimUnusedTextures() {
+    trimUnusedTexturesInternal(true);
+}
+
+bool D3D12GpuDevice::createOrResizeDepthBuffer(int w, int h,
+                                               ComPtr<ID3D12Resource>& depthBuf,
+                                               ComPtr<ID3D12DescriptorHeap>& dsvHeap,
+                                               int& curW, int& curH) {
+    if (deviceLost_ || !device_) return false;
+    w = std::max(1, w);
+    h = std::max(1, h);
+    if (depthBuf && dsvHeap && curW == w && curH == h) return true;
+
+    if (!dsvHeap) {
+        D3D12_DESCRIPTOR_HEAP_DESC dhd{D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+        const HRESULT hr = device_->CreateDescriptorHeap(&dhd, IID_PPV_ARGS(&dsvHeap));
+        if (FAILED(hr)) {
+            checkDeviceLost(hr);
+            return false;
+        }
+    }
+
+    if (depthBuf) {
+        waitForGpuIdle();
+        depthBuf.Reset();
+        curW = 0;
+        curH = 0;
+    }
+
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    rd.Width = static_cast<UINT64>(w);
+    rd.Height = static_cast<UINT>(h);
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.Format = DXGI_FORMAT_D32_FLOAT;
+    rd.SampleDesc.Count = 1;
+    rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+
+    D3D12_CLEAR_VALUE cv{};
+    cv.Format = DXGI_FORMAT_D32_FLOAT;
+    cv.DepthStencil.Depth = 1.0f;
+    cv.DepthStencil.Stencil = 0;
+
+    const HRESULT hr = device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+                                                         D3D12_RESOURCE_STATE_DEPTH_WRITE, &cv,
+                                                         IID_PPV_ARGS(&depthBuf));
+    if (FAILED(hr)) {
+        checkDeviceLost(hr);
+        return false;
+    }
+
+    D3D12_DEPTH_STENCIL_VIEW_DESC dsvd{};
+    dsvd.Format = DXGI_FORMAT_D32_FLOAT;
+    dsvd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+    device_->CreateDepthStencilView(depthBuf.Get(), &dsvd, dsvHeap->GetCPUDescriptorHandleForHeapStart());
+    curW = w;
+    curH = h;
+    return true;
+}
+
+CachedMesh3D* D3D12GpuDevice::ensureMesh3D(const GpuMesh3DSubmesh& sm, ID3D12GraphicsCommandList* cmd) {
+    if (deviceLost_ || sm.meshId == 0 || !sm.verts || sm.vertCount == 0 || !sm.indices || sm.indexCount == 0) {
+        return nullptr;
+    }
+    auto it = meshes3D_.find(sm.meshId);
+    if (it != meshes3D_.end() &&
+        it->second.vertCount == sm.vertCount &&
+        it->second.indexCount == sm.indexCount) {
+        it->second.lastUsedFrame = frameCounter_;
+        return &it->second;
+    }
+    if (it != meshes3D_.end()) {
+        const uint64_t rf = nextFenceValue();
+        retireResource(std::move(it->second.vb), rf);
+        retireResource(std::move(it->second.ib), rf);
+        meshes3D_.erase(it);
+    }
+
+    const size_t vbBytes = static_cast<size_t>(sm.vertCount) * sizeof(GpuVertex3D);
+    const size_t ibBytes = static_cast<size_t>(sm.indexCount) * sizeof(uint32_t);
+    UploadSlice vbStage = allocUpload(vbBytes, 16);
+    UploadSlice ibStage = allocUpload(ibBytes, 16);
+    if (!vbStage.valid() || !ibStage.valid()) return nullptr;
+    std::memcpy(vbStage.cpuPtr, sm.verts, vbBytes);
+    std::memcpy(ibStage.cpuPtr, sm.indices, ibBytes);
+
+    auto createDefaultBuf = [&](size_t bytes, ComPtr<ID3D12Resource>& outBuf) -> bool {
+        D3D12_HEAP_PROPERTIES hp{};
+        hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC rd{};
+        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        rd.Width = static_cast<UINT64>(bytes);
+        rd.Height = 1;
+        rd.DepthOrArraySize = 1;
+        rd.MipLevels = 1;
+        rd.SampleDesc.Count = 1;
+        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        const HRESULT hr = device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+                                                             D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                             IID_PPV_ARGS(&outBuf));
+        if (FAILED(hr)) {
+            checkDeviceLost(hr);
+            return false;
+        }
+        return true;
+    };
+
+    CachedMesh3D cm{};
+    if (!createDefaultBuf(vbBytes, cm.vb) || !createDefaultBuf(ibBytes, cm.ib)) return nullptr;
+
+    cmd->CopyBufferRegion(cm.vb.Get(), 0, vbStage.resource, vbStage.offset, vbBytes);
+    cmd->CopyBufferRegion(cm.ib.Get(), 0, ibStage.resource, ibStage.offset, ibBytes);
+    transition(cmd, cm.vb.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+    transition(cmd, cm.ib.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDEX_BUFFER);
+
+    cm.vbView = {cm.vb->GetGPUVirtualAddress(), static_cast<UINT>(vbBytes), sizeof(GpuVertex3D)};
+    cm.ibView = {cm.ib->GetGPUVirtualAddress(), static_cast<UINT>(ibBytes), DXGI_FORMAT_R32_UINT};
+    cm.vertCount = sm.vertCount;
+    cm.indexCount = sm.indexCount;
+    cm.lastUsedFrame = frameCounter_;
+
+    it = meshes3D_.emplace(sm.meshId, std::move(cm)).first;
+    return &it->second;
+}
+
+bool D3D12GpuDevice::resolveMesh3DViews(const GpuMesh3DSubmesh& sm, ID3D12GraphicsCommandList* cmd,
+                                        D3D12_VERTEX_BUFFER_VIEW& outVbv, D3D12_INDEX_BUFFER_VIEW& outIbv) {
+    if (!sm.verts || sm.vertCount == 0 || !sm.indices || sm.indexCount == 0) return false;
+    if (sm.meshId != 0) {
+        CachedMesh3D* cached = ensureMesh3D(sm, cmd);
+        if (!cached) return false;
+        outVbv = cached->vbView;
+        outIbv = cached->ibView;
+        return true;
+    }
+    const size_t vbBytes = static_cast<size_t>(sm.vertCount) * sizeof(GpuVertex3D);
+    const size_t ibBytes = static_cast<size_t>(sm.indexCount) * sizeof(uint32_t);
+    UploadSlice vbSlice = allocUpload(vbBytes, 16);
+    UploadSlice ibSlice = allocUpload(ibBytes, 16);
+    if (!vbSlice.valid() || !ibSlice.valid()) return false;
+    std::memcpy(vbSlice.cpuPtr, sm.verts, vbBytes);
+    std::memcpy(ibSlice.cpuPtr, sm.indices, ibBytes);
+    outVbv = {vbSlice.gpuAddr, static_cast<UINT>(vbBytes), sizeof(GpuVertex3D)};
+    outIbv = {ibSlice.gpuAddr, static_cast<UINT>(ibBytes), DXGI_FORMAT_R32_UINT};
+    return true;
+}
+
+void D3D12GpuDevice::drawMeshes2DPass(ID3D12GraphicsCommandList* cmd, float viewW, float viewH, float globalAlpha,
+                                      const std::vector<GpuMesh2DCmd>& meshes, uint8_t layerPass) {
+    bool boundPso = false;
+    for (const auto& m : meshes) {
+        if (m.layerPass != layerPass || m.vertices.empty() || m.indices.size() < 3) continue;
+
+        uint32_t srvSlot = whiteTexSlot_;
+        if (m.colorTexId != 0) {
+            CachedTex* tex = (m.colorPbgra && m.colorW > 0 && m.colorH > 0)
+                                 ? ensureTexture(m.colorTexId, m.colorW, m.colorH, DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                 m.colorPbgra, static_cast<size_t>(m.colorW) * 4, m.dynamicTexture, cmd)
+                                 : findTexture(m.colorTexId);
+            if (!tex) continue;
+            srvSlot = tex->srvSlot;
+        }
+
+        const size_t vbBytes = m.vertices.size() * sizeof(GpuMesh2DVert);
+        const size_t ibBytes = m.indices.size() * sizeof(uint16_t);
+        UploadSlice vbSlice = allocUpload(vbBytes, 16);
+        UploadSlice ibSlice = allocUpload(ibBytes, 16);
+        UploadSlice cbSlice = allocUpload(sizeof(Mesh2DCb), 256);
+        if (!vbSlice.valid() || !ibSlice.valid() || !cbSlice.valid()) break;
+
+        std::memcpy(vbSlice.cpuPtr, m.vertices.data(), vbBytes);
+        std::memcpy(ibSlice.cpuPtr, m.indices.data(), ibBytes);
+        *reinterpret_cast<Mesh2DCb*>(cbSlice.cpuPtr) = Mesh2DCb{
+            viewW, viewH, m.alpha, m.desaturate,
+            m.sharpBilinear, m.sharpPxPerSrcX, m.sharpPxPerSrcY, globalAlpha,
+            m.tintR, m.tintG, m.tintB, 0.0f
+        };
+
+        if (!boundPso) {
+            cmd->SetPipelineState(psoMesh2D_.Get());
+            boundPso = true;
+        }
+        D3D12_VERTEX_BUFFER_VIEW vbv{vbSlice.gpuAddr, static_cast<UINT>(vbBytes), sizeof(GpuMesh2DVert)};
+        D3D12_INDEX_BUFFER_VIEW ibv{ibSlice.gpuAddr, static_cast<UINT>(ibBytes), DXGI_FORMAT_R16_UINT};
+        cmd->IASetVertexBuffers(0, 1, &vbv);
+        cmd->IASetIndexBuffer(&ibv);
+        cmd->SetGraphicsRootConstantBufferView(0, cbSlice.gpuAddr);
+        cmd->SetGraphicsRootDescriptorTable(2, srvGpuHandle(srvSlot));
+        cmd->DrawIndexedInstanced(static_cast<UINT>(m.indices.size()), 1, 0, 0, 0);
+    }
+}
+
+void D3D12GpuDevice::drawMeshes3DPass(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+                                      const D3D12_CPU_DESCRIPTOR_HANDLE& dsv, float globalAlpha,
+                                      const std::vector<GpuMesh3DCmd>& meshes) {
+    cmd->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+    cmd->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+
+    static constexpr float kIdentity4x4[16] = {
+        1.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 1.0f
+    };
+
+    for (const auto& mc : meshes) {
+        if (mc.submeshes.empty()) continue;
+        UploadSlice bonesSlice = allocUpload(sizeof(Mesh3DBonesCb), 256);
+        if (!bonesSlice.valid()) break;
+        auto* bonesCb = reinterpret_cast<Mesh3DBonesCb*>(bonesSlice.cpuPtr);
+        const uint32_t copyBones = std::min<uint32_t>(mc.boneCount, 64u);
+        if (copyBones > 0) {
+            std::memcpy(bonesCb->bones, mc.boneMatrices.data(), static_cast<size_t>(copyBones) * 16u * sizeof(float));
+        }
+        for (uint32_t bi = copyBones; bi < 64u; ++bi) {
+            std::memcpy(bonesCb->bones[bi], kIdentity4x4, sizeof(kIdentity4x4));
+        }
+        cmd->SetGraphicsRootConstantBufferView(1, bonesSlice.gpuAddr);
+
+        const float effGlobalAlpha = std::clamp(mc.globalAlpha * globalAlpha, 0.0f, 1.0f);
+        for (const auto& sm : mc.submeshes) {
+            D3D12_VERTEX_BUFFER_VIEW vbv{};
+            D3D12_INDEX_BUFFER_VIEW ibv{};
+            if (!resolveMesh3DViews(sm, cmd, vbv, ibv)) continue;
+
+            uint32_t srvSlot = whiteTexSlot_;
+            float hasTex = 0.0f;
+            if (sm.baseColorTexId != 0) {
+                CachedTex* tex = (sm.texRgba && sm.texW > 0 && sm.texH > 0)
+                                     ? ensureTexture(sm.baseColorTexId, sm.texW, sm.texH, DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                     sm.texRgba, static_cast<size_t>(sm.texW) * 4, false, cmd)
+                                     : findTexture(sm.baseColorTexId);
+                if (tex) {
+                    srvSlot = tex->srvSlot;
+                    hasTex = 1.0f;
+                }
+            }
+
+            Mesh3DFrameCb baseCb{};
+            std::memcpy(baseCb.viewProj, mc.viewProj.data(), sizeof(baseCb.viewProj));
+            std::memcpy(baseCb.model, mc.model.data(), sizeof(baseCb.model));
+            baseCb.lightDir[0] = mc.lightDir[0];
+            baseCb.lightDir[1] = mc.lightDir[1];
+            baseCb.lightDir[2] = mc.lightDir[2];
+            baseCb.lightDir[3] = 0.0f;
+            baseCb.rimColor[0] = mc.rimColor[0];
+            baseCb.rimColor[1] = mc.rimColor[1];
+            baseCb.rimColor[2] = mc.rimColor[2];
+            baseCb.rimColor[3] = 1.0f;
+            std::memcpy(baseCb.baseColor, sm.baseColor, sizeof(baseCb.baseColor));
+            baseCb.outlineWidth = sm.outlineWidth * mc.outlineScale;
+            baseCb.metallicHint = sm.metallicHint;
+            baseCb.globalAlpha = effGlobalAlpha;
+            baseCb.alphaMask = sm.alphaMask ? 1.0f : 0.0f;
+            baseCb.hasTex = hasTex;
+
+            cmd->IASetVertexBuffers(0, 1, &vbv);
+            cmd->IASetIndexBuffer(&ibv);
+            cmd->SetGraphicsRootDescriptorTable(2, srvGpuHandle(srvSlot));
+
+            if (baseCb.outlineWidth > 1e-5f) {
+                UploadSlice olSlice = allocUpload(sizeof(Mesh3DFrameCb), 256);
+                if (!olSlice.valid()) break;
+                Mesh3DFrameCb olCb = baseCb;
+                olCb.isOutline = 1.0f;
+                *reinterpret_cast<Mesh3DFrameCb*>(olSlice.cpuPtr) = olCb;
+                cmd->SetPipelineState(psoMesh3DOutline_.Get());
+                cmd->SetGraphicsRootConstantBufferView(0, olSlice.gpuAddr);
+                cmd->DrawIndexedInstanced(sm.indexCount, 1, 0, 0, 0);
+            }
+
+            UploadSlice tnSlice = allocUpload(sizeof(Mesh3DFrameCb), 256);
+            if (!tnSlice.valid()) break;
+            baseCb.isOutline = 0.0f;
+            *reinterpret_cast<Mesh3DFrameCb*>(tnSlice.cpuPtr) = baseCb;
+            cmd->SetPipelineState(sm.doubleSided ? psoMesh3DToonDoubleSided_.Get() : psoMesh3DToon_.Get());
+            cmd->SetGraphicsRootConstantBufferView(0, tnSlice.gpuAddr);
+            cmd->DrawIndexedInstanced(sm.indexCount, 1, 0, 0, 0);
+        }
+    }
+
+    cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+}
+
 void D3D12GpuDevice::recordSceneDraws(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+                                      const D3D12_CPU_DESCRIPTOR_HANDLE* dsv,
                                       const GpuFrameScene& scene) {
     const float w = static_cast<float>(std::max(1, scene.widthPx));
     const float h = static_cast<float>(std::max(1, scene.heightPx));
@@ -701,8 +1112,15 @@ void D3D12GpuDevice::recordSceneDraws(ID3D12GraphicsCommandList* cmd, D3D12_CPU_
         cmd->DrawInstanced(3, 1, 0, 0);
     }
 
-    // 2. Volumetric sprites
-    cmd->SetPipelineState(psoVolumetric_.Get());
+    // 2. 2D deformable meshes (behind volumetric sprites)
+    if (!scene.meshes2D.empty()) {
+        drawMeshes2DPass(cmd, w, h, gAlpha, scene.meshes2D, 0);
+    }
+
+    // 3. Volumetric sprites
+    if (!scene.sprites.empty()) {
+        cmd->SetPipelineState(psoVolumetric_.Get());
+    }
     for (const auto& sp : scene.sprites) {
         if (!sp.colorPbgra || !sp.surfaceRgba || sp.colorW <= 0 || sp.colorH <= 0) continue;
         Mat2D m{sp.matA, sp.matB, sp.matC, sp.matD, sp.matTx, sp.matTy};
@@ -757,12 +1175,34 @@ void D3D12GpuDevice::recordSceneDraws(ID3D12GraphicsCommandList* cmd, D3D12_CPU_
             }
         }
         cmd->SetGraphicsRootConstantBufferView(0, cbSlice.gpuAddr);
-        cmd->SetGraphicsRootDescriptorTable(1, srvGpuHandle(cTex->srvSlot));
-        cmd->SetGraphicsRootDescriptorTable(2, srvGpuHandle(sTex->srvSlot));
+        cmd->SetGraphicsRootDescriptorTable(2, srvGpuHandle(cTex->srvSlot));
+        cmd->SetGraphicsRootDescriptorTable(3, srvGpuHandle(sTex->srvSlot));
         cmd->DrawInstanced(3, 1, 0, 0);
     }
 
-    // 3. Particles
+    // 3b. True 3D SDF Raymarched Clay/Vinyl-Toy Dog
+    if (scene.hasDogSdf3D && psoDogSdf3D_) {
+        UploadSlice cbSlice = allocUpload(sizeof(DogSdf3DCb), 256);
+        if (cbSlice.valid()) {
+            auto* cb = reinterpret_cast<DogSdf3DCb*>(cbSlice.cpuPtr);
+            packDogSdf3DCb(scene.dogSdf3D, w, h, gAlpha, *cb);
+            cmd->SetPipelineState(psoDogSdf3D_.Get());
+            cmd->SetGraphicsRootConstantBufferView(0, cbSlice.gpuAddr);
+            cmd->DrawInstanced(3, 1, 0, 0);
+        }
+    }
+
+    // 4. 2D deformable meshes (overlay on top of volumetric sprites / 3D dog)
+    if (!scene.meshes2D.empty()) {
+        drawMeshes2DPass(cmd, w, h, gAlpha, scene.meshes2D, 1);
+    }
+
+    // 5. 3D skinned meshes (outline + anime cel toon)
+    if (!scene.meshes3D.empty() && dsv != nullptr) {
+        drawMeshes3DPass(cmd, rtv, *dsv, gAlpha, scene.meshes3D);
+    }
+
+    // 6. Particles
     if (!scene.particles.empty()) {
         cmd->SetPipelineState(psoParticle_.Get());
         for (const auto& pt : scene.particles) {
@@ -808,7 +1248,7 @@ void D3D12GpuDevice::recordCanvasBlit(ID3D12GraphicsCommandList* cmd, D3D12_CPU_
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cmd->IASetVertexBuffers(0, 1, &vbv);
     cmd->SetGraphicsRootConstantBufferView(0, cbSlice.gpuAddr);
-    cmd->SetGraphicsRootDescriptorTable(1, srvGpuHandle(tex.srvSlot));
+    cmd->SetGraphicsRootDescriptorTable(2, srvGpuHandle(tex.srvSlot));
     cmd->DrawInstanced(6, 1, 0, 0);
 }
 
@@ -949,7 +1389,7 @@ bool D3D12GpuDevice::recordImGuiDraws(const ImGuiDrawParams& params) {
                 mode = static_cast<int>(it->second.second);
             }
             cmd->SetGraphicsRootConstantBufferView(0, modeCbs[std::clamp(mode, 0, 2)]);
-            cmd->SetGraphicsRootDescriptorTable(1, srvGpuHandle(srvSlot));
+            cmd->SetGraphicsRootDescriptorTable(2, srvGpuHandle(srvSlot));
             cmd->DrawIndexedInstanced(pc.ElemCount, 1, pc.IdxOffset, static_cast<INT>(pc.VtxOffset), 0);
         }
     }
@@ -961,6 +1401,7 @@ bool D3D12GpuDevice::renderSceneToCanvasForTest(const GpuFrameScene& scene,
                                                 double* outGpuMs) {
     if (!isAvailable() || scene.widthPx <= 0 || scene.heightPx <= 0) return false;
     auto t0 = std::chrono::steady_clock::now();
+    if (scene.hasDogSdf3D && !ensureDogSdf3DPipeline()) return false;
 
     D3D12_HEAP_PROPERTIES hpDef{D3D12_HEAP_TYPE_DEFAULT};
     D3D12_RESOURCE_DESC rd{};
@@ -1005,9 +1446,22 @@ bool D3D12GpuDevice::renderSceneToCanvasForTest(const GpuFrameScene& scene,
         return false;
     }
 
+    ComPtr<ID3D12Resource> depthBuf;
+    ComPtr<ID3D12DescriptorHeap> dsvHeap;
+    int depthW = 0, depthH = 0;
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
+    const D3D12_CPU_DESCRIPTOR_HANDLE* dsvPtr = nullptr;
+    if (!scene.meshes3D.empty()) {
+        if (!createOrResizeDepthBuffer(scene.widthPx, scene.heightPx, depthBuf, dsvHeap, depthW, depthH)) {
+            return false;
+        }
+        dsv = dsvHeap->GetCPUDescriptorHandleForHeapStart();
+        dsvPtr = &dsv;
+    }
+
     ID3D12GraphicsCommandList* cmd = nullptr;
     if (!beginFrame(cmd)) return false;
-    recordSceneDraws(cmd, rtv, scene);
+    recordSceneDraws(cmd, rtv, dsvPtr, scene);
     transition(cmd, rt.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
     D3D12_TEXTURE_COPY_LOCATION srcLoc{rt.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
     D3D12_TEXTURE_COPY_LOCATION dstLoc{};

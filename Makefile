@@ -19,6 +19,7 @@ CORE_SRCS := \
 	src/core/ani_loader.cpp \
 	src/core/particle_system.cpp \
 	src/core/chase_physics.cpp \
+	src/core/gltf_loader.cpp \
 	src/core/cursor_sprites.cpp \
 	src/core/hot_reload.cpp \
 	src/core/sdf_rig.cpp \
@@ -32,15 +33,19 @@ THEME_SRCS := \
 	src/themes/humanoid/humanoid_layers.cpp \
 	src/themes/humanoid/humanoid_props.cpp \
 	src/themes/humanoid/humanoid_animator.cpp \
+	src/themes/humanoid/humanoid_mesh2d.cpp \
+	src/themes/humanoid/humanoid_facial.cpp \
 	src/themes/humanoid/humanoid_theme.cpp \
 	src/themes/humanoid/humanoid_catalog.cpp \
+	src/themes/model3d/model3d_theme.cpp \
 	src/themes/agents/agent_theme.cpp \
 	src/themes/ani_anime/ani_anime_theme.cpp \
-	src/themes/anya/anya_theme.cpp \
 	src/themes/toothless/toothless_theme.cpp \
+	src/themes/dog/dog_sdf3d_scene.cpp \
+	src/themes/dog/dog_renderer.cpp \
+	src/themes/dog/dog_theme.cpp \
 	src/themes/cat/cat_clips.cpp \
-	src/themes/cat/cat_theme.cpp \
-	src/themes/slime/slime_theme.cpp
+	src/themes/cat/cat_theme.cpp
 
 GPU_SRCS := \
 	src/gpu/vulkan/vulkan_backend.cpp

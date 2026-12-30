@@ -1,6 +1,8 @@
 #pragma once
 
 #include "core/chase_physics.h"
+#include "humanoid_facial.h"
+#include "humanoid_mesh2d.h"
 #include "humanoid_sprite_pack.h"
 #include "second_order_dynamics.h"
 
@@ -42,6 +44,10 @@ struct HumanoidAnimOutput {
     float tailScaleMul = 1.0f;
     float wingFlapRad = 0.0f;
     float wingScaleX = 1.0f;
+    FacialAnimState facial{};
+    SpringChain2D hairChain{};
+    SpringChain2D tailChain{};
+    SpringChain2D wingChain{};
     bool settled = true;
     std::array<SpriteRowWarp, 32> rowWarps{};
     bool useRowWarp = false;
@@ -50,7 +56,10 @@ struct HumanoidAnimOutput {
 class HumanoidAnimator {
 public:
     void reset();
-    void impulseSquash(float dv) { squashDyn_.impulse(dv); }
+    void impulseSquash(float dv) {
+        squashDyn_.impulse(dv);
+        pendingChainKick_ = clampf(pendingChainKick_ + clampf(dv * 0.16f, -0.8f, 0.8f), -1.2f, 1.2f);
+    }
     void notifyPoseEvent() { dwellTimer_ = 1.0f; }
 
     HumanoidAnimOutput step(const ChaseOutput& chase, HumanoidExpr expr,
@@ -81,6 +90,18 @@ private:
     SecondOrderDynamics1D tailSwingDyn_{2.8f, 0.36f, 0.60f, 0.0f};
     SecondOrderDynamics1D wingFlapDyn_{3.4f, 0.40f, 0.50f, 0.0f};
     float prevHeadYawRad_ = 0.0f;
+    SpringChain2D hairChain_{};
+    SpringChain2D tailChain_{};
+    SpringChain2D wingChain_{};
+    float pendingChainKick_ = 0.0f;
+    float eyeLookX_ = 0.0f;
+    float eyeLookY_ = 0.0f;
+    float blinkTimer_ = 3.0f;
+    float blinkPhase_ = -1.0f;
+    bool blinkDoublePending_ = false;
+    float blinkDoubleGap_ = 0.0f;
+    float blushAlpha_ = 0.0f;
+    Rng facialRng_{0xA71B4C2Du};
 
     HumanoidPose curPose_ = HumanoidPose::Idle;
     HumanoidPose prevPose_ = HumanoidPose::Idle;

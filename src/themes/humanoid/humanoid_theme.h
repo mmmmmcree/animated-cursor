@@ -12,13 +12,17 @@
 #include "themes/ani_anime/ani_anime_theme.h"
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace ac {
 
+class Model3DTheme;
+
 class HumanoidTheme : public ITheme {
 public:
     explicit HumanoidTheme(HumanoidSpec spec);
+    ~HumanoidTheme() override;
 
     ThemeMetadata metadata() const override;
     bool initialize(const ThemeRuntimeOptions& opts) override;
@@ -186,8 +190,14 @@ private:
     float sleepBubbleSize_ = 0.0f;
     float wakuBubbleAmount_ = 0.0f;
     float quietSec_ = 0.0f;
+    float idleQuietSec_ = 0.0f;
+    Vec2 petFocusScreen_{};
+    bool petFocusActive_ = false;
     int lastDustStepIdx_ = -1;
     double lastDustTime_ = -10.0;
+    mutable std::unique_ptr<Model3DTheme> model3d_;
+    mutable int model3dVariantIdx_ = -1;
+    mutable int model3dLoadAttemptedIdx_ = -1;
 
     HumanoidExpr expr_ = HumanoidExpr::Normal;
     double excitedUntil_ = -10.0;
@@ -216,11 +226,7 @@ private:
     bool pixelsDirty_ = true;
 };
 
-// Catalog factories for all 5 unified humanoid characters.
-HumanoidSpec makeAnyaSpec();
-HumanoidSpec makeGeminiSpec();
-HumanoidSpec makeClaudeSpec();
-HumanoidSpec makeCodexSpec();
+// Catalog factory for the DeepSeek humanoid companion.
 HumanoidSpec makeDeepSeekSpec();
 
 } // namespace ac

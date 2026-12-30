@@ -21,6 +21,7 @@ add_library(cursor_core STATIC
     src/core/ani_loader.cpp
     src/core/particle_system.cpp
     src/core/chase_physics.cpp
+    src/core/gltf_loader.cpp
     src/core/cursor_sprites.cpp
     src/core/hot_reload.cpp
     src/core/sdf_rig.cpp
@@ -57,15 +58,19 @@ add_library(cursor_themes STATIC
     src/themes/humanoid/humanoid_layers.cpp
     src/themes/humanoid/humanoid_props.cpp
     src/themes/humanoid/humanoid_animator.cpp
+    src/themes/humanoid/humanoid_mesh2d.cpp
+    src/themes/humanoid/humanoid_facial.cpp
     src/themes/humanoid/humanoid_theme.cpp
     src/themes/humanoid/humanoid_catalog.cpp
+    src/themes/model3d/model3d_theme.cpp
     src/themes/agents/agent_theme.cpp
     src/themes/ani_anime/ani_anime_theme.cpp
-    src/themes/anya/anya_theme.cpp
     src/themes/toothless/toothless_theme.cpp
+    src/themes/dog/dog_sdf3d_scene.cpp
+    src/themes/dog/dog_renderer.cpp
+    src/themes/dog/dog_theme.cpp
     src/themes/cat/cat_clips.cpp
     src/themes/cat/cat_theme.cpp
-    src/themes/slime/slime_theme.cpp
 )
 
 target_link_libraries(cursor_themes PUBLIC cursor_core)
@@ -78,6 +83,42 @@ if(WIN32)
     )
     target_compile_definitions(cursor_gpu PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(cursor_gpu PUBLIC cursor_core imgui_core user32 gdi32)
+
+    file(GLOB _ac_sdk_fxc_dirs "C:/Program Files (x86)/Windows Kits/10/bin/*/x64")
+    if(_ac_sdk_fxc_dirs)
+        list(SORT _ac_sdk_fxc_dirs COMPARE NATURAL ORDER DESCENDING)
+    endif()
+    find_program(AC_FXC_EXECUTABLE NAMES fxc fxc.exe HINTS "$ENV{WindowsSdkVerBinPath}/x64" ${_ac_sdk_fxc_dirs})
+    set(AC_DOG_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/d3d12/shaders/dog_sdf3d.hlsl")
+    set(AC_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    file(MAKE_DIRECTORY "${AC_GEN_DIR}")
+    if(AC_FXC_EXECUTABLE)
+        set(AC_DOG_VS_HDR "${AC_GEN_DIR}/dog_sdf3d_vs_dxbc.h")
+        set(AC_DOG_PS_HDR "${AC_GEN_DIR}/dog_sdf3d_ps_dxbc.h")
+        add_custom_command(
+            OUTPUT "${AC_DOG_VS_HDR}"
+            COMMAND "${AC_FXC_EXECUTABLE}" /nologo /T vs_5_0 /E vsMain /O3 /Ges /Fh "${AC_DOG_VS_HDR}" /Vn kDogSdf3DVsDxbc "${AC_DOG_SHADER_SRC}"
+            DEPENDS "${AC_DOG_SHADER_SRC}"
+            COMMENT "Precompiling dog_sdf3d.hlsl (vs_5_0 /O3)"
+            VERBATIM
+        )
+        add_custom_command(
+            OUTPUT "${AC_DOG_PS_HDR}"
+            COMMAND "${AC_FXC_EXECUTABLE}" /nologo /T ps_5_0 /E psMain /O3 /Ges /Fh "${AC_DOG_PS_HDR}" /Vn kDogSdf3DPsDxbc "${AC_DOG_SHADER_SRC}"
+            DEPENDS "${AC_DOG_SHADER_SRC}"
+            COMMENT "Precompiling dog_sdf3d.hlsl (ps_5_0 /O3)"
+            VERBATIM
+        )
+        target_sources(cursor_gpu PRIVATE "${AC_DOG_VS_HDR}" "${AC_DOG_PS_HDR}")
+        target_compile_definitions(cursor_gpu PRIVATE AC_HAS_PRECOMPILED_DOG_SDF3D=1)
+    else()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AC_DOG_SHADER_SRC}")
+        file(READ "${AC_DOG_SHADER_SRC}" _ac_dog_hlsl_hex HEX)
+        string(REGEX REPLACE "([0-9a-f][0-9a-f])" "static_cast<char>(0x\\1)," _ac_dog_hlsl_bytes "${_ac_dog_hlsl_hex}")
+        file(WRITE "${AC_GEN_DIR}/dog_sdf3d_hlsl_fallback.h"
+            "#pragma once\nnamespace ac::gpu::d3d12_detail {\ninline constexpr char kDogSdf3DHlsl[] = {\n${_ac_dog_hlsl_bytes}0\n};\n}\n")
+    endif()
+    target_include_directories(cursor_gpu PRIVATE "${AC_GEN_DIR}")
 elseif(APPLE)
     add_library(cursor_gpu STATIC src/gpu/metal/metal_backend.mm)
     set_source_files_properties(src/gpu/metal/metal_backend.mm PROPERTIES

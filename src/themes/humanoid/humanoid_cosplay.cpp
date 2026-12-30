@@ -1435,11 +1435,7 @@ void extractAppendageMasks(const RgbaImage& clean, const std::vector<uint8_t>& o
 
 const std::vector<WardrobeItemInfo>& cosplayCatalog() {
     static const std::vector<WardrobeItemInfo> kCatalog = {
-        {"deepseek", "DeepSeek · 大肥鱼",   "鲸鱼女仆装",     "鲸鱼大铁盆",     "鲸鱼大尾巴",   true,  "agents/deepseek"},
-        {"claude",   "Claude · 琥珀大小姐", "维多利亚大小姐裙", "雏菊黑丝带",     "",             false, "agents/claude"},
-        {"gemini",   "Gemini · 星芒猫娘",   "星芒偶像装",     "星芒猫耳发卡",   "星芒蓬松猫尾", true,  "agents/gemini"},
-        {"codex",    "Codex · 雪角白龙娘",  "白龙蕾丝礼服",   "雪白龙角流苏",   "淡紫龙翼+鳞尾", true,  "agents/codex"},
-        {"anya",     "阿尼亚 · 萌系贴纸",   "伊甸学院校服",   "阿尼亚尖角发饰", "",             false, "anya"}
+        {"deepseek", "DeepSeek · 小肥鱼", "鲸鱼女仆装", "鲸鱼大铁盆", "鲸鱼大尾巴", true, "agents/deepseek"}
     };
     return kCatalog;
 }

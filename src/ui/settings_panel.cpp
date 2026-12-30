@@ -404,7 +404,7 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
     ColorF accent = ctrl.activeMeta().accentColor;
     ImGui::TextColored(ImVec4(accent.r, accent.g, accent.b, 1.0f), "AnimatedCursor 设置面板");
     ImGui::SameLine();
-    ImGui::TextDisabled("· 跨平台丝滑动漫伴随光标 · 桌面宠 & Cos 中转站");
+    ImGui::TextDisabled("· 跨平台丝滑桌面伴随光标");
     ImGui::SameLine(io.DisplaySize.x - 112.0f * s);
     if (ImGui::Button("隐藏面板", ImVec2(94.0f * s, 0))) {
         flags.closeRequested = true;
@@ -471,7 +471,7 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
 
     const auto& vars = ctrl.activeMeta().variants;
     int curVar = std::clamp(ctrl.config().variantIndex, 0, std::max(0, static_cast<int>(vars.size()) - 1));
-    if (!vars.empty()) {
+    if (vars.size() > 1) {
         if (ImGui::BeginCombo("外观变体", vars[curVar].name.c_str())) {
             for (size_t i = 0; i < vars.size(); ++i) {
                 bool sel = (static_cast<int>(i) == curVar);
@@ -489,8 +489,7 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
         ImGui::TextWrapped("%s", ctrl.activeMeta().description.c_str());
     }
 
-    const bool isAniVariant = (ctrl.activeMeta().id == "anya" && ctrl.config().variantIndex >= 2);
-    if (ctrl.activeMeta().supportsCosplay && !isAniVariant) {
+    if (ctrl.activeMeta().supportsCosplay) {
         int bt = static_cast<int>(ctrl.config().bodyType);
         ImGui::TextDisabled("体型比例");
         ImGui::SameLine();
@@ -501,12 +500,14 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
         if (ImGui::RadioButton("超Q豆丁", &bt, 2)) ctrl.setBodyType(BodyType::Mini);
 
         ImGui::Spacing();
-        ImGui::TextColored(ImVec4(accent.r, accent.g, accent.b, 1.0f), "Cos 中转站（服装 · 头饰 · 尾翼自由混搭）");
+        ImGui::TextColored(ImVec4(accent.r, accent.g, accent.b, 1.0f), "装扮与配饰（头饰 · 尾巴）");
         const auto& catalog = cosplayCatalog();
         const std::string& baseId = ctrl.activeMeta().id;
         const std::string& curOutfit = ctrl.config().cosplayOutfit;
         const std::string& curHw = ctrl.config().cosplayHeadwear;
         const std::string& curApp = ctrl.config().cosplayAppendage;
+        const bool hasOtherOutfits = std::any_of(catalog.begin(), catalog.end(),
+            [&](const WardrobeItemInfo& it) { return it.id != baseId; });
 
         auto renderWardrobeCombo = [&](const char* comboLabel, const std::string& currentId,
                                        const char* noneOptionLabel, bool onlyAppendages,
@@ -557,18 +558,20 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
             ImGui::EndCombo();
         };
 
-        renderWardrobeCombo(
-            "换装服装", curOutfit, nullptr, false,
-            [](const WardrobeItemInfo& it) -> const std::string& { return it.outfitName; },
-            [&](const std::string& id) { ctrl.setCosplayOutfit(id); });
+        if (hasOtherOutfits) {
+            renderWardrobeCombo(
+                "换装服装", curOutfit, nullptr, false,
+                [](const WardrobeItemInfo& it) -> const std::string& { return it.outfitName; },
+                [&](const std::string& id) { ctrl.setCosplayOutfit(id); });
+        }
 
         renderWardrobeCombo(
-            "换装头饰", curHw, "无头饰（摘下）", false,
+            "头饰", curHw, "无头饰（摘下）", false,
             [](const WardrobeItemInfo& it) -> const std::string& { return it.headwearName; },
             [&](const std::string& id) { ctrl.setCosplayHeadwear(id); });
 
         renderWardrobeCombo(
-            "特殊部位（尾巴/翅膀）", curApp, "无特殊部位（隐藏）", true,
+            "特殊部位（尾巴）", curApp, "无特殊部位（隐藏）", true,
             [](const WardrobeItemInfo& it) -> const std::string& { return it.appendageName; },
             [&](const std::string& id) { ctrl.setCosplayAppendage(id); });
 

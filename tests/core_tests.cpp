@@ -14,11 +14,12 @@
 #include "gpu/gpu_device.h"
 #include "platform/platform.h"
 #include "themes/agents/agent_theme.h"
-#include "themes/anya/anya_theme.h"
 #include "themes/cat/cat_theme.h"
+#include "themes/dog/dog_theme.h"
+#include "core/gltf_loader.h"
 #include "themes/humanoid/humanoid_cosplay.h"
+#include "themes/model3d/model3d_theme.h"
 #include "themes/register_themes.h"
-#include "themes/slime/slime_theme.h"
 #include "themes/toothless/toothless_theme.h"
 #include "ui/settings_panel.h"
 #ifdef _WIN32
@@ -439,14 +440,14 @@ void testCrossMonitorChase() {
         EXPECT(std::abs(afterCenterX - beforeCenterX) < 120.0f);
         EXPECT(afterCenterX < 2050.0f);
 
-        AnyaTheme anya;
-        anya.initialize(ro);
-        anya.onMonitorChanged(mon1, 1.0f, {1780.0f, 500.0f});
-        LayerRequest ab = anya.characterLayerRequest();
-        anya.onMonitorChanged(mon2, 1.25f, {2220.0f, 520.0f});
+        AgentTheme ds(AgentKind::DeepSeek);
+        ds.initialize(ro);
+        ds.onMonitorChanged(mon1, 1.0f, {1780.0f, 500.0f});
+        LayerRequest ab = ds.characterLayerRequest();
+        ds.onMonitorChanged(mon2, 1.25f, {2220.0f, 520.0f});
         snap.dpiScale = 1.25f;
-        anya.update(snap, 1.0 / 60.0);
-        LayerRequest aa = anya.characterLayerRequest();
+        ds.update(snap, 1.0 / 60.0);
+        LayerRequest aa = ds.characterLayerRequest();
         float abCx = ab.screenX + ab.width * 0.5f;
         float aaCx = aa.screenX + aa.width * 0.5f * 1.25f;
         EXPECT(std::abs(aaCx - abCx) < 120.0f);
@@ -886,84 +887,13 @@ void generateContactSheets() {
         printCanvasReport("sheet_toothless", sheet);
     }
 
-    // 3. sheet_anya.png (new Nano Banana HD + Pixel poses & Peanut!)
-    {
-        AnyaTheme anya;
-        anya.initialize(opts);
-        Canvas2D sheet(720, 540);
-        fillBackdrop(sheet, sheetBg);
-        struct Case { int var; AnyaTheme::ExprState st; ChaseState loco; bool peanut; };
-        const Case cases[12] = {
-            {0, AnyaTheme::ExprState::Normal,    ChaseState::Idle,          false},
-            {0, AnyaTheme::ExprState::WakuWaku,  ChaseState::Idle,          false},
-            {0, AnyaTheme::ExprState::SmugHeh,   ChaseState::Idle,          false},
-            {0, AnyaTheme::ExprState::HappyPet,  ChaseState::Idle,          false},
-            {0, AnyaTheme::ExprState::Peanut,    ChaseState::Idle,          false},
-            {0, AnyaTheme::ExprState::Shock,     ChaseState::Idle,          false},
-            {0, AnyaTheme::ExprState::Petrified, ChaseState::Idle,          false},
-            {0, AnyaTheme::ExprState::Sleep,     ChaseState::Idle,          false},
-            {0, AnyaTheme::ExprState::Normal,    ChaseState::AccelerateRun, false},
-            {0, AnyaTheme::ExprState::Normal,    ChaseState::PounceAir,     false},
-            {1, AnyaTheme::ExprState::Normal,    ChaseState::Idle,          false},
-            {0, AnyaTheme::ExprState::Normal,    ChaseState::Idle,          true}
-        };
-        for (int i = 0; i < 12; ++i) {
-            int r = i / 4, c = i % 4;
-            Vec2 pt{c * 180.0f + 90.0f, r * 180.0f + 158.0f};
-            if (cases[i].peanut) {
-                anya.renderPeanutSample(sheet, {pt.x, pt.y - 46.0f}, 24.0f, -0.35f, 1.0f);
-            } else {
-                float airH = (cases[i].loco == ChaseState::PounceAir) ? 28.0f : 0.0f;
-                anya.renderStateSample(sheet, cases[i].st, cases[i].var, pt, 1.24f, 0.45f, 0.0f, 1.0f,
-                                       cases[i].loco, 0.45f, airH, 0, -1.0f, 0.0f);
-            }
-        }
-        EXPECT(sheet.savePng("sheet_anya.png"));
-        printCanvasReport("sheet_anya", sheet);
-    }
-
-    // 4. sheet_slime.png
-    {
-        SlimeTheme slime;
-        slime.initialize(opts);
-        Canvas2D sheet(720, 540);
-        fillBackdrop(sheet, sheetBg);
-        struct Case { int var; SlimeTheme::SlimeExpr expr; float lx; bool orb; };
-        const Case cases[12] = {
-            {0, SlimeTheme::SlimeExpr::Normal,       0.0f, false},
-            {0, SlimeTheme::SlimeExpr::HappyPop,     0.0f, false},
-            {0, SlimeTheme::SlimeExpr::LovePet,      0.0f, false},
-            {0, SlimeTheme::SlimeExpr::DizzyShake,   0.0f, false},
-            {0, SlimeTheme::SlimeExpr::SleepPuddle,  0.0f, false},
-            {1, SlimeTheme::SlimeExpr::Normal,       0.5f, false},
-            {1, SlimeTheme::SlimeExpr::HappyPop,    -0.4f, false},
-            {1, SlimeTheme::SlimeExpr::SleepPuddle,  0.0f, false},
-            {2, SlimeTheme::SlimeExpr::Normal,      -0.3f, false},
-            {2, SlimeTheme::SlimeExpr::LovePet,      0.0f, false},
-            {0, SlimeTheme::SlimeExpr::Normal,       0.0f, true},
-            {1, SlimeTheme::SlimeExpr::Normal,       0.0f, true}
-        };
-        for (int i = 0; i < 12; ++i) {
-            int r = i / 4, c = i % 4;
-            Vec2 pt{c * 180.0f + 90.0f, r * 180.0f + 132.0f};
-            if (cases[i].orb) {
-                slime.renderOrbSample(sheet, cases[i].var, {pt.x, pt.y - 30.0f}, 24.0f, 1.0f);
-            } else {
-                slime.renderStateSample(sheet, cases[i].expr, cases[i].var, pt, 1.32f, 0.55f, cases[i].lx, 1.0f);
-            }
-        }
-        EXPECT(sheet.savePng("sheet_slime.png"));
-        printCanvasReport("sheet_slime", sheet);
-    }
-
-    // 5. sheet_pounce.png (4 rows x 4 cols: Cat, Toothless, Anya, Slime x [Run, Prep, Air, Land])
+    // 3. sheet_pounce.png (3 rows x 4 cols: Cat, Toothless, DeepSeek x [Run, Prep, Air, Land])
     {
         CatTheme cat; cat.initialize(opts);
         ToothlessTheme dragon; dragon.initialize(opts);
-        AnyaTheme anya; anya.initialize(opts);
-        SlimeTheme slime; slime.initialize(opts);
+        AgentTheme ds(AgentKind::DeepSeek); ds.initialize(opts);
 
-        Canvas2D sheet(720, 720);
+        Canvas2D sheet(720, 540);
         fillBackdrop(sheet, sheetBg);
         const ChaseState states[4] = {ChaseState::AccelerateRun, ChaseState::PouncePrep, ChaseState::PounceAir, ChaseState::PounceLand};
 
@@ -989,36 +919,30 @@ void generateContactSheets() {
 
             // Row 1: Toothless winged swoop-pounce
             {
-                ToothlessTheme::DragonState ds =
+                ToothlessTheme::DragonState dst =
                     (c == 0) ? ToothlessTheme::DragonState::FlySprint :
                     (c == 1) ? ToothlessTheme::DragonState::PouncePrep :
                     (c == 2) ? ToothlessTheme::DragonState::PounceAir :
                                ToothlessTheme::DragonState::PounceLand;
                 float prog = (c == 1) ? 0.85f : (c == 2) ? 0.45f : 0.28f;
                 float airH = (c == 2) ? 46.0f : -1.0f;
-                dragon.renderStateSample(sheet, ds, 0.35f, 1.20f, {x + (c == 0 ? 10.0f : 0.0f), 326.0f}, 0.84f, false, 1.0f, prog, airH);
+                dragon.renderStateSample(sheet, dst, 0.35f, 1.20f, {x + (c == 0 ? 10.0f : 0.0f), 326.0f}, 0.84f, false, 1.0f, prog, airH);
             }
 
-            // Row 2: Anya Eden uniform side-profile running & superhero leaping
+            // Row 2: DeepSeek side-profile run & leap
             {
-                float prog = (c == 0) ? 0.25f : (c == 1) ? 0.85f : (c == 2) ? 0.48f : 0.28f;
-                float airH = (c == 2) ? 40.0f : 0.0f;
-                float stride = (c == 0) ? 1.45f : prog * kTau;
-                anya.renderStateSample(sheet, AnyaTheme::ExprState::Normal, 0, {x, 514.0f}, 1.00f, 0.45f, 0.45f, 1.0f,
-                                       states[c], prog, airH, 0, 1.0f, stride);
-            }
-
-            // Row 3: Slime bouncy jelly leap
-            {
-                float prog = (c == 0) ? 0.30f : (c == 1) ? 0.90f : (c == 2) ? 0.50f : 0.20f;
-                slime.renderPounceSample(sheet, states[c], prog, 0, {x, 686.0f}, 1.18f, 1.0f);
+                float airH = (c == 2) ? 32.0f : 0.0f;
+                float stride = (c == 0) ? 1.45f : 0.45f * kTau;
+                static_cast<HumanoidTheme&>(ds).renderStateSample(
+                    sheet, HumanoidExpr::Normal, 0, {x, 514.0f}, 1.00f, 0.45f, 1.0f,
+                    states[c], stride, airH, 1.0f);
             }
         }
         EXPECT(sheet.savePng("sheet_pounce.png"));
         printCanvasReport("sheet_pounce", sheet);
     }
 
-    // 6. sheet_cursors.png (All 14 semantic cursors on split light #F5F6FA / dark #2E303D cells!)
+    // 4. sheet_cursors.png (All 14 semantic cursors on split light #F5F6FA / dark #2E303D cells!)
     {
         Canvas2D sheet(700, 360);
         fillBackdrop(sheet, ColorF::fromHex(0x2E303D));
@@ -1033,7 +957,6 @@ void generateContactSheets() {
                 Path2D cell;
                 cell.addRoundedRect({cx - 42.0f, cy - 38.0f, cx + 42.0f, cy + 38.0f}, 8.0f);
                 sheet.fillPath(cell, ColorF::fromHex(0x393C4C));
-                // Left half light webpage backdrop (#F5F6FA) clipped to rounded cell for dual legibility check!
                 sheet.pushClip(cell);
                 Path2D leftHalf;
                 leftHalf.addRoundedRect({cx - 42.0f, cy - 38.0f, cx, cy + 38.0f}, 0.0f);
@@ -1051,171 +974,151 @@ void generateContactSheets() {
         printCanvasReport("sheet_cursors", sheet);
     }
 
-    // 7. candidates_faces.png (960x760: Toothless A/B/C + Anya A/B/C + Anya side-run stride sequence!)
+    // 5. sheet_deepseek_variants.png (single retained DeepSeek hd variant x [Idle, Action, Run, Pounce, Sleep])
     {
-        ToothlessTheme dragon; dragon.initialize(opts);
-        AnyaTheme anya; anya.initialize(opts);
-        Canvas2D sheet(960, 760);
+        const int cw = 192, ch = 208;
+        Canvas2D sheet(cw * 5, ch);
         fillBackdrop(sheet, sheetBg);
-
-        // Card helper
-        auto drawCard = [&](float x0, float y0, float x1, float y1, char tag, ColorF acc) {
-            Path2D card;
-            card.addRoundedRect({x0 + 8.0f, y0 + 8.0f, x1 - 8.0f, y1 - 8.0f}, 14.0f);
-            sheet.fillPath(card, ColorF::fromHex(0xE1E5EC));
-            drawCandidateBadgeLocal(sheet, {x0 + 20.0f, y0 + 20.0f}, tag, acc);
+        struct PoseEntry { HumanoidExpr expr; ChaseState loco; float airH; };
+        const PoseEntry poses[5] = {
+            {HumanoidExpr::Normal,  ChaseState::Idle,          0.0f},
+            {HumanoidExpr::Excited, ChaseState::Idle,          0.0f},
+            {HumanoidExpr::Normal,  ChaseState::AccelerateRun, 0.0f},
+            {HumanoidExpr::Normal,  ChaseState::PounceAir,    16.0f},
+            {HumanoidExpr::Sleep,   ChaseState::Idle,          0.0f}
         };
-
-        // Row 0 (y=0..260): Toothless Face Candidates A (Default), B (Chibi Cat-Dragon), C (Sleek Fierce)
-        const char tags3[3] = {'A', 'B', 'C'};
-        for (int i = 0; i < 3; ++i) {
-            float x0 = i * 320.0f;
-            drawCard(x0, 0.0f, x0 + 320.0f, 260.0f, tags3[i], ColorF::fromHex(0x36B54C));
-            dragon.renderStateSample(sheet, ToothlessTheme::DragonState::Idle, 0.2f, -0.25f,
-                                     {x0 + 160.0f, 206.0f}, 1.48f, false, 1.0f, 0.5f, -1.0f, -1.0f, -1.0f, i);
+        ThemeRuntimeOptions vo = opts;
+        vo.variantIndex = 0;
+        vo.bodyType = BodyType::Chibi;
+        AgentTheme ds(AgentKind::DeepSeek);
+        EXPECT(ds.initialize(vo));
+        ds.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
+        for (int p = 0; p < 5; ++p) {
+            Canvas2D cell(cw, ch);
+            static_cast<HumanoidTheme&>(ds).renderStateSample(
+                cell, poses[p].expr, 0, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.45f, 1.0f,
+                poses[p].loco, 0.8f, poses[p].airH, 1.0f);
+            sheet.drawPbgra(cell.data(), cw, ch,
+                            RectF{static_cast<float>(p * cw), 0.0f,
+                                  static_cast<float>((p + 1) * cw), static_cast<float>(ch)});
         }
-
-        // Row 1 (y=260..520): Anya De-Pixelized Moos鼬眠 Face Candidates A (Faithful), B (Pastel Nendoroid), C (Crisp Anime)
-        for (int i = 0; i < 3; ++i) {
-            float x0 = i * 320.0f;
-            drawCard(x0, 260.0f, x0 + 320.0f, 520.0f, tags3[i], ColorF::fromHex(0xFF7FA0));
-            anya.renderStateSample(sheet, AnyaTheme::ExprState::Normal, 0,
-                                   {x0 + 160.0f, 496.0f}, 1.72f, 0.45f, 0.0f, 1.0f,
-                                   ChaseState::Idle, 0.0f, 0.0f, i, 0.0f, 0.0f);
-        }
-
-        // Row 2 (y=520..760): Anya side-profile running stride & dive sequence (1..4)
-        const char tags4[4] = {'1', '2', '3', '4'};
-        const ChaseState seqLoco[4] = {ChaseState::Idle, ChaseState::AccelerateRun, ChaseState::AccelerateRun, ChaseState::PounceAir};
-        const float seqStride[4] = {0.0f, 1.25f, 4.35f, 0.0f};
-        const float seqSb[4] = {0.0f, 1.0f, 1.0f, 1.0f};
-        const float seqAir[4] = {0.0f, 0.0f, 0.0f, 36.0f};
-        for (int i = 0; i < 4; ++i) {
-            float x0 = i * 240.0f;
-            drawCard(x0, 520.0f, x0 + 240.0f, 760.0f, tags4[i], ColorF::fromHex(0xFF7FA0));
-            anya.renderStateSample(sheet, AnyaTheme::ExprState::Normal, 0,
-                                   {x0 + 120.0f, 728.0f}, 1.38f, 0.45f, 0.0f, 1.0f,
-                                   seqLoco[i], 0.45f, seqAir[i], 0, seqSb[i], seqStride[i]);
-        }
-
-        EXPECT(sheet.savePng("candidates_faces.png"));
-        printCanvasReport("candidates_faces", sheet);
+        EXPECT(sheet.savePng("sheet_deepseek_variants.png"));
+        printCanvasReport("sheet_deepseek_variants", sheet);
     }
 
-    // 8. sheet_agents.png (960x960: 4 AI Agents x [Front Idle, Side Run, Happy/Excited, Custom Drag Prop])
+    auto drawCloseupCard = [&](Canvas2D& dst, int col, int row, int cw, int ch, char tag, ColorF acc) {
+        float x0 = col * static_cast<float>(cw);
+        float y0 = row * static_cast<float>(ch);
+        Path2D card;
+        card.addRoundedRect({x0 + 8.0f, y0 + 8.0f, x0 + cw - 8.0f, y0 + ch - 8.0f}, 14.0f);
+        dst.fillPath(card, ColorF::fromHex(0xE1E5EC));
+        drawCandidateBadgeLocal(dst, {x0 + 22.0f, y0 + 22.0f}, tag, acc);
+    };
+
+    // 6. sheet_zoomed_closeup.png (2x2 grid at 2.3x-2.5x close-up: Cat, Night Fury, Light Fury, DeepSeek hd)
     {
-        const AgentKind kinds[4] = {AgentKind::Gemini, AgentKind::Claude, AgentKind::Codex, AgentKind::DeepSeek};
-        Canvas2D sheet(960, 960);
+        const int cw = 400, ch = 420;
+        Canvas2D sheet(cw * 2, ch * 2);
         fillBackdrop(sheet, sheetBg);
-        for (int r = 0; r < 4; ++r) {
-            AgentTheme ag(kinds[r]);
-            ag.initialize(opts);
-            ColorF acc = ag.metadata().accentColor;
-            for (int c = 0; c < 4; ++c) {
-                float x0 = c * 240.0f;
-                float y0 = r * 240.0f;
-                Path2D card;
-                card.addRoundedRect({x0 + 8.0f, y0 + 8.0f, x0 + 232.0f, y0 + 232.0f}, 14.0f);
-                sheet.fillPath(card, ColorF::fromHex(0xE1E5EC));
-                drawCandidateBadgeLocal(sheet, {x0 + 18.0f, y0 + 18.0f}, static_cast<char>('1' + c), acc);
-                if (c == 0) {
-                    ag.renderStateSample(sheet, AgentTheme::ExprState::Normal, 0,
-                                         {x0 + 120.0f, y0 + 208.0f}, 1.30f, 0.45f, 1.0f,
-                                         ChaseState::Idle, 0.0f, 0.0f, 0.0f);
-                } else if (c == 1) {
-                    ag.renderStateSample(sheet, AgentTheme::ExprState::Normal, 0,
-                                         {x0 + 120.0f, y0 + 208.0f}, 1.30f, 0.45f, 1.0f,
-                                         ChaseState::AccelerateRun, 1.30f, 1.0f, 0.0f);
-                } else if (c == 2) {
-                    AgentTheme::ExprState special = (kinds[r] == AgentKind::DeepSeek || kinds[r] == AgentKind::Claude)
-                        ? AgentTheme::ExprState::HoldingProp
-                        : AgentTheme::ExprState::Excited;
-                    ag.renderStateSample(sheet, special, 0,
-                                         {x0 + 120.0f, y0 + 208.0f}, 1.30f, 0.45f, 1.0f,
-                                         ChaseState::Idle, 0.0f, 0.0f, 0.0f);
-                } else {
-                    ag.renderPropSample(sheet, {x0 + 120.0f, y0 + 132.0f}, 1.78f, 0.45f, 1.0f);
-                }
-            }
+
+        // Cell (0,0): Cat 2.5x
+        {
+            drawCloseupCard(sheet, 0, 0, cw, ch, '1', ColorF::fromHex(0xFF9F43));
+            CatTheme cat;
+            cat.initialize(opts);
+            CatPose pose = cat_clips::sample(CatClipId::Idle, 0.0f, -0.35f);
+            pose.root.yaw -= 0.35f;
+            cat.renderPoseOnCanvas(sheet, pose, {cw * 0.5f, ch * 0.72f}, 2.5f, false, 1.0f);
         }
-        EXPECT(sheet.savePng("sheet_agents.png"));
-        printCanvasReport("sheet_agents", sheet);
+        // Cell (1,0): Night Fury Toothless 2.3x
+        {
+            drawCloseupCard(sheet, 1, 0, cw, ch, '2', ColorF::fromHex(0x36B54C));
+            ToothlessTheme dragon;
+            dragon.initialize(opts);
+            dragon.renderStateSample(sheet, ToothlessTheme::DragonState::Idle, 0.2f, -0.35f,
+                                     {cw * 1.5f, ch * 0.74f}, 2.3f, false, 1.0f);
+        }
+        // Cell (0,1): Light Fury Toothless 2.3x
+        {
+            drawCloseupCard(sheet, 0, 1, cw, ch, '3', ColorF::fromHex(0x4CC9FF));
+            ToothlessTheme dragon;
+            dragon.initialize(opts);
+            dragon.renderStateSample(sheet, ToothlessTheme::DragonState::Idle, 0.2f, -0.35f,
+                                     {cw * 0.5f, ch * 1.74f}, 2.3f, true, 1.0f);
+        }
+        // Cell (1,1): DeepSeek hd 2.5x
+        {
+            drawCloseupCard(sheet, 1, 1, cw, ch, '4', ColorF::fromHex(0x4968A8));
+            ThemeRuntimeOptions vo = opts;
+            vo.variantIndex = 0;
+            vo.scale = 2.5f;
+            vo.bodyType = BodyType::Chibi;
+            AgentTheme ds(AgentKind::DeepSeek);
+            EXPECT(ds.initialize(vo));
+            ds.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {960.0f, 540.0f});
+            static_cast<HumanoidTheme&>(ds).renderStateSample(
+                sheet, HumanoidExpr::Normal, 0,
+                {cw * 1.5f, ch * 1.88f},
+                2.5f, 0.45f, 1.0f, ChaseState::Idle, 0.0f, 0.0f, 1.0f);
+        }
+        EXPECT(sheet.savePng("sheet_zoomed_closeup.png"));
+        printCanvasReport("sheet_zoomed_closeup", sheet);
     }
 
-    // 9. candidates_agents_alt.png (960x480: 4 AI Agents x Variant 0 vs Variant 1)
+    // 7. sheet_toothless_closeup.png (3x2 grid at 2.3x close-up of Night Fury & Light Fury expressions)
     {
-        const AgentKind kinds[4] = {AgentKind::Gemini, AgentKind::Claude, AgentKind::Codex, AgentKind::DeepSeek};
-        Canvas2D sheet(960, 480);
+        const int cw = 380, ch = 400;
+        Canvas2D sheet(cw * 3, ch * 2);
         fillBackdrop(sheet, sheetBg);
-        for (int c = 0; c < 4; ++c) {
-            AgentTheme ag(kinds[c]);
-            ag.initialize(opts);
-            ColorF acc = ag.metadata().accentColor;
-            for (int v = 0; v < 2; ++v) {
-                float x0 = c * 240.0f;
-                float y0 = v * 240.0f;
-                Path2D card;
-                card.addRoundedRect({x0 + 8.0f, y0 + 8.0f, x0 + 232.0f, y0 + 232.0f}, 14.0f);
-                sheet.fillPath(card, ColorF::fromHex(0xE1E5EC));
-                drawCandidateBadgeLocal(sheet, {x0 + 18.0f, y0 + 18.0f}, v == 0 ? 'A' : 'B', acc);
-                ag.renderStateSample(sheet, AgentTheme::ExprState::Normal, v,
-                                     {x0 + 120.0f, y0 + 208.0f}, 1.32f, 0.45f, 1.0f,
-                                     ChaseState::Idle, 0.0f, 0.0f, 0.0f);
-            }
+        ToothlessTheme dragon;
+        dragon.initialize(opts);
+        struct DragonCloseCase {
+            int col, row;
+            ColorF badge;
+            ToothlessTheme::DragonState st;
+            float t, yaw;
+            bool light;
+            float originYFrac;
+        };
+        const DragonCloseCase cases[6] = {
+            {0, 0, ColorF::fromHex(0x36B54C), ToothlessTheme::DragonState::Idle,         0.2f, -0.35f, false, 0.74f},
+            {1, 0, ColorF::fromHex(0x36B54C), ToothlessTheme::DragonState::Dance,        0.35f, 0.0f,  false, 0.80f},
+            {2, 0, ColorF::fromHex(0x8E52FF), ToothlessTheme::DragonState::PouncePlasma, 0.30f, -0.35f, false, 0.74f},
+            {0, 1, ColorF::fromHex(0x526082), ToothlessTheme::DragonState::Sleep,        0.50f, -0.55f, false, 0.68f},
+            {1, 1, ColorF::fromHex(0x4CC9FF), ToothlessTheme::DragonState::Idle,         0.2f, -0.35f, true,  0.74f},
+            {2, 1, ColorF::fromHex(0x4CC9FF), ToothlessTheme::DragonState::Dance,        0.35f, 0.0f,  true,  0.80f}
+        };
+        for (int i = 0; i < 6; ++i) {
+            const auto& cs = cases[i];
+            drawCloseupCard(sheet, cs.col, cs.row, cw, ch, static_cast<char>('1' + i), cs.badge);
+            float x0 = cs.col * static_cast<float>(cw);
+            float y0 = cs.row * static_cast<float>(ch);
+            dragon.renderStateSample(sheet, cs.st, cs.t, cs.yaw,
+                                     {x0 + cw * 0.5f, y0 + ch * cs.originYFrac}, 2.3f, cs.light, 1.0f);
         }
-        EXPECT(sheet.savePng("candidates_agents_alt.png"));
-        printCanvasReport("candidates_agents_alt", sheet);
-    }
-
-    // 10. sheet_humanoid_run.png & sheet_humanoid_run_pixel.png (5 characters x 4 run frames!)
-    for (int style = 0; style < 2; ++style) {
-        Canvas2D sheet(960, 1200);
-        fillBackdrop(sheet, sheetBg);
-        AnyaTheme anya; anya.initialize(opts);
-        AgentTheme gem(AgentKind::Gemini); gem.initialize(opts);
-        AgentTheme cla(AgentKind::Claude); cla.initialize(opts);
-        AgentTheme cod(AgentKind::Codex); cod.initialize(opts);
-        AgentTheme ds(AgentKind::DeepSeek); ds.initialize(opts);
-        HumanoidTheme* chars[5] = {&anya, &gem, &cla, &cod, &ds};
-
-        for (int r = 0; r < 5; ++r) {
-            ColorF acc = chars[r]->metadata().accentColor;
-            for (int c = 0; c < 4; ++c) {
-                float x0 = c * 240.0f;
-                float y0 = r * 240.0f;
-                Path2D card;
-                card.addRoundedRect({x0 + 8.0f, y0 + 8.0f, x0 + 232.0f, y0 + 232.0f}, 14.0f);
-                sheet.fillPath(card, ColorF::fromHex(0xE1E5EC));
-                drawCandidateBadgeLocal(sheet, {x0 + 18.0f, y0 + 18.0f}, static_cast<char>('1' + c), acc);
-                chars[r]->renderRunFrameSample(sheet, style, c, {x0 + 120.0f, y0 + 208.0f}, 1.38f, 1.0f);
-            }
-        }
-        const char* outName = (style == 0) ? "sheet_humanoid_run.png" : "sheet_humanoid_run_pixel.png";
-        EXPECT(sheet.savePng(outName));
-        printCanvasReport(outName, sheet);
+        EXPECT(sheet.savePng("sheet_toothless_closeup.png"));
+        printCanvasReport("sheet_toothless_closeup", sheet);
     }
 }
 
 void testThemesAndRender() {
     ThemeRegistry reg;
     registerAllThemes(reg);
-    EXPECT(reg.findById("anya") != nullptr);
-    EXPECT(reg.findById("toothless") != nullptr);
+    EXPECT(reg.entries().size() == 4);
     EXPECT(reg.findById("cat") != nullptr);
-    EXPECT(reg.findById("slime") != nullptr);
-    EXPECT(reg.findById("gemini") != nullptr);
-    EXPECT(reg.findById("claude") != nullptr);
-    EXPECT(reg.findById("codex") != nullptr);
+    EXPECT(reg.findById("dog") != nullptr);
+    EXPECT(reg.findById("toothless") != nullptr);
     EXPECT(reg.findById("deepseek") != nullptr);
+    EXPECT(reg.findById("anya") == nullptr);
+    EXPECT(reg.findById("slime") == nullptr);
+    EXPECT(reg.findById("gemini") == nullptr);
+    EXPECT(reg.findById("claude") == nullptr);
+    EXPECT(reg.findById("codex") == nullptr);
 
-    if (const auto* e = reg.findById("anya")) EXPECT(e->meta.variants.size() == 5);
+    if (const auto* e = reg.findById("dog")) EXPECT(e->meta.variants.size() == 5);
     if (const auto* e = reg.findById("toothless")) EXPECT(e->meta.variants.size() == 2);
     if (const auto* e = reg.findById("cat")) EXPECT(e->meta.variants.size() == 2);
-    if (const auto* e = reg.findById("slime")) EXPECT(e->meta.variants.size() == 3);
-    if (const auto* e = reg.findById("gemini")) EXPECT(e->meta.variants.size() == 2);
-    if (const auto* e = reg.findById("claude")) EXPECT(e->meta.variants.size() == 2);
-    if (const auto* e = reg.findById("codex")) EXPECT(e->meta.variants.size() == 2);
-    if (const auto* e = reg.findById("deepseek")) EXPECT(e->meta.variants.size() == 6);
+    if (const auto* e = reg.findById("deepseek")) EXPECT(e->meta.variants.size() == 1);
 
     // Test both default cursor-chase (0,0) AND custom lower-right offset (92,98).
     for (Vec2 off : {Vec2{0.0f, 0.0f}, Vec2{92.0f, 98.0f}}) {
@@ -1273,10 +1176,9 @@ void testAgentRenderPerformance() {
     opts.offset = {0.0f, 0.0f};
     opts.pngDecoder = platform::decodePngBytes;
 
-    const char* names[4] = {"gemini", "claude", "codex", "deepseek"};
-    const AgentKind kinds[4] = {AgentKind::Gemini, AgentKind::Claude, AgentKind::Codex, AgentKind::DeepSeek};
-    for (int i = 0; i < 4; ++i) {
-        AgentTheme ag(kinds[i]);
+    {
+        opts.variantIndex = 0;
+        AgentTheme ag(AgentKind::DeepSeek);
         EXPECT(ag.initialize(opts));
         ag.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {600.0f, 500.0f});
         LayerRequest req = ag.characterLayerRequest();
@@ -1295,7 +1197,7 @@ void testAgentRenderPerformance() {
         }
         auto t1 = std::chrono::steady_clock::now();
         double avgMs = std::chrono::duration<double, std::milli>(t1 - t0).count() / kFrames;
-        std::cout << "[PERF] " << names[i] << " avg_frame_ms=" << std::fixed << std::setprecision(3) << avgMs << "\n";
+        std::cout << "[PERF] deepseek_v0 avg_frame_ms=" << std::fixed << std::setprecision(3) << avgMs << "\n";
         EXPECT(avgMs < 4.0);
     }
     std::cout << "[PASS] testAgentRenderPerformance\n";
@@ -1517,18 +1419,12 @@ void testHumanoidStrideAndSubpixelPerf() {
     opts.offset = {0.0f, 0.0f};
     opts.pngDecoder = platform::decodePngBytes;
 
-    AnyaTheme anya;
-    AgentTheme gem(AgentKind::Gemini);
-    AgentTheme cla(AgentKind::Claude);
-    AgentTheme cod(AgentKind::Codex);
-    AgentTheme ds(AgentKind::DeepSeek);
-    HumanoidTheme* chars[5] = {&anya, &gem, &cla, &cod, &ds};
-    const char* names[5] = {"anya", "gemini", "claude", "codex", "deepseek"};
-
-    for (int i = 0; i < 5; ++i) {
-        EXPECT(chars[i]->initialize(opts));
-        chars[i]->onMonitorChanged(RectI{0, 0, 3840, 2160}, 1.75f, {1200.0f, 1000.0f});
-        LayerRequest req = chars[i]->characterLayerRequest();
+    {
+        opts.variantIndex = 0;
+        AgentTheme ds(AgentKind::DeepSeek);
+        EXPECT(ds.initialize(opts));
+        ds.onMonitorChanged(RectI{0, 0, 3840, 2160}, 1.75f, {1200.0f, 1000.0f});
+        LayerRequest req = ds.characterLayerRequest();
         // Tight bounds check (<= 192x224 DIP @ 1.0x!)
         EXPECT(req.width <= 192 && req.height <= 224);
         EXPECT(req.subpixelX >= 0.0f && req.subpixelX < (1.0f / 1.75f) + 0.01f);
@@ -1545,14 +1441,14 @@ void testHumanoidStrideAndSubpixelPerf() {
             snap.monitorRect = RectI{0, 0, 3840, 2160};
             snap.dpiScale = 1.75f;
             snap.time = (f + 1) / 60.0;
-            chars[i]->update(snap, 1.0 / 60.0);
+            ds.update(snap, 1.0 / 60.0);
             canvas.clear();
-            chars[i]->renderCharacter(canvas, 1.75f);
+            ds.renderCharacter(canvas, 1.75f);
         }
         auto t1 = std::chrono::steady_clock::now();
         double avgMs = std::chrono::duration<double, std::milli>(t1 - t0).count() / kFrames;
-        std::cout << "[PERF@175%] " << names[i] << " size=" << req.width << "x" << req.height
-                  << "DIP (" << pxW << "x" << pxH << "px) runFrames=" << chars[i]->runFrameCount(0)
+        std::cout << "[PERF@175%] deepseek_v0 size=" << req.width << "x" << req.height
+                  << "DIP (" << pxW << "x" << pxH << "px) runFrames=" << ds.runFrameCount(0)
                   << " avg_ms=" << std::fixed << std::setprecision(3) << avgMs << "\n";
         EXPECT(avgMs < 3.5);
     }
@@ -1625,29 +1521,16 @@ void testHumanoidVolumetric3DTurn() {
     opts.offset = {0.0f, 0.0f};
     opts.pngDecoder = platform::decodePngBytes;
 
-    AnyaTheme anya;
     AgentTheme ds(AgentKind::DeepSeek);
-    AgentTheme gem(AgentKind::Gemini);
-    AgentTheme cla(AgentKind::Claude);
-    EXPECT(anya.initialize(opts));
     EXPECT(ds.initialize(opts));
-    EXPECT(gem.initialize(opts));
-    EXPECT(cla.initialize(opts));
 
     const float angles[7] = {-1.42f, -0.95f, -0.45f, 0.0f, 0.45f, 0.95f, 1.42f};
-    struct CheckTarget { HumanoidTheme* theme; int variant; const char* name; };
-    const CheckTarget checks[3] = {
-        {&anya, 0, "anya_hd"},
-        {&anya, 1, "anya_pixel"},
-        {&ds,   4, "deepseek_hd"}
-    };
-
-    for (const auto& ct : checks) {
+    {
         int widths[7]{};
         for (int c = 0; c < 7; ++c) {
             Canvas2D tmp(192, 224);
-            ct.theme->renderTurnSample(tmp, ct.variant, angles[c], 0.0f,
-                                       ChaseState::AccelerateRun, 1.1f, {96.0f, 184.0f}, 1.0f, 1.0f);
+            ds.renderTurnSample(tmp, 0, angles[c], 0.0f,
+                                ChaseState::AccelerateRun, 1.1f, {96.0f, 184.0f}, 1.0f, 1.0f);
             PixelStats st = tmp.computeStats(24);
             EXPECT(st.opaqueCount > 200);
             widths[c] = st.maxX - st.minX + 1;
@@ -1657,7 +1540,7 @@ void testHumanoidVolumetric3DTurn() {
         for (int c = 0; c < 7; ++c) {
             EXPECT(widths[c] >= static_cast<int>(frontW * 0.62f));
         }
-        std::cout << "[3D-TURN] " << ct.name << " widths=["
+        std::cout << "[3D-TURN] deepseek_hd widths=["
                   << widths[0] << "," << widths[1] << "," << widths[2] << ","
                   << widths[3] << "," << widths[4] << "," << widths[5] << ","
                   << widths[6] << "] front=" << frontW << "\n";
@@ -1666,8 +1549,8 @@ void testHumanoidVolumetric3DTurn() {
     // Idle cursor-look 3D parallax check (left vs right changes rendered image, foot anchor steady!).
     {
         auto renderIdleLook = [&](float dxCursor, PixelStats& outStats) -> uint64_t {
-            anya.setVariant(0);
-            anya.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {900.0f, 540.0f});
+            ds.setVariant(0);
+            ds.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {900.0f, 540.0f});
             for (int f = 0; f < 30; ++f) {
                 InputSnapshot snap{};
                 snap.cursorPos = {900.0f + dxCursor, 500.0f};
@@ -1675,10 +1558,10 @@ void testHumanoidVolumetric3DTurn() {
                 snap.dpiScale = 1.0f;
                 snap.time = (f + 1) / 60.0;
                 snap.quietSeconds = 0.2;
-                anya.update(snap, 1.0 / 60.0);
+                ds.update(snap, 1.0 / 60.0);
             }
             Canvas2D c(192, 224);
-            anya.renderCharacter(c, 1.0f);
+            ds.renderCharacter(c, 1.0f);
             outStats = c.computeStats(24);
             return c.pixelHash();
         };
@@ -1689,23 +1572,13 @@ void testHumanoidVolumetric3DTurn() {
         EXPECT(std::abs(stL.maxY - stR.maxY) <= 3);
     }
 
-    // Contact sheet: sheet_humanoid_3d_turn.png (5 rows x 7 turn angles)
-    struct SheetRow { HumanoidTheme* theme; int variant; };
-    const SheetRow rows[5] = {
-        {&anya, 0},
-        {&anya, 1},
-        {&ds,   0},
-        {&gem,  0},
-        {&cla,  0}
-    };
-    Canvas2D sheet(7 * 140, 5 * 156);
+    // Contact sheet: sheet_humanoid_3d_turn.png (DeepSeek hd x 7 turn angles)
+    Canvas2D sheet(7 * 140, 156);
     fillBackdrop(sheet, ColorF::fromHex(0xECEEF2));
-    for (int r = 0; r < 5; ++r) {
-        for (int c = 0; c < 7; ++c) {
-            Vec2 pivot{c * 140.0f + 70.0f, r * 156.0f + 132.0f};
-            rows[r].theme->renderTurnSample(sheet, rows[r].variant, angles[c], 0.0f,
-                                            ChaseState::AccelerateRun, 1.1f, pivot, 1.10f, 1.0f);
-        }
+    for (int c = 0; c < 7; ++c) {
+        Vec2 pivot{c * 140.0f + 70.0f, 132.0f};
+        ds.renderTurnSample(sheet, 0, angles[c], 0.0f,
+                            ChaseState::AccelerateRun, 1.1f, pivot, 1.10f, 1.0f);
     }
     EXPECT(sheet.savePng("sheet_humanoid_3d_turn.png"));
     printCanvasReport("sheet_humanoid_3d_turn", sheet);
@@ -1895,8 +1768,8 @@ void testDirectFollowModeNoDetach() {
         }
     }
 
-    // 2. End-to-end AppController check across anya, cat, toothless, slime.
-    const char* themeIds[4] = {"anya", "cat", "toothless", "slime"};
+    // 2. End-to-end AppController check across cat, dog, toothless, deepseek.
+    const char* themeIds[4] = {"cat", "dog", "toothless", "deepseek"};
     for (const char* id : themeIds) {
         ControllerOptions cOpts{};
         cOpts.themeOverride = id;
@@ -2044,19 +1917,31 @@ void testMemoryHygieneAndLazyResources() {
         EXPECT(c.byteSize() == 0u && c.width() == 0 && c.height() == 0);
     }
 
-    // 2. HumanoidTheme lazy single-variant residency (switching evicts previous variant!).
+    // 2. HumanoidTheme lazy single-variant residency (clamped safely with 1 retained variant)
+    //    plus Cat/Toothless multi-variant switching sanity check.
     {
         ThemeRuntimeOptions opts{};
         opts.variantIndex = 0;
         opts.scale = 1.0f;
         opts.pngDecoder = platform::decodePngBytes;
-        AnyaTheme anya;
-        EXPECT(anya.initialize(opts));
-        EXPECT(anya.loadedVariantCount() == 1);
-        anya.setVariant(1);
-        EXPECT(anya.loadedVariantCount() == 1);
-        anya.setVariant(0);
-        EXPECT(anya.loadedVariantCount() == 1);
+        AgentTheme ds(AgentKind::DeepSeek);
+        EXPECT(ds.initialize(opts));
+        EXPECT(ds.loadedVariantCount() == 1);
+        ds.setVariant(0);
+        EXPECT(ds.loadedVariantCount() == 1);
+
+        CatTheme cat;
+        EXPECT(cat.initialize(opts));
+        cat.setVariant(1);
+        cat.setVariant(0);
+        DogTheme dog;
+        EXPECT(dog.initialize(opts));
+        for (int v = 1; v < 5; ++v) dog.setVariant(v);
+        dog.setVariant(0);
+        ToothlessTheme dragon;
+        EXPECT(dragon.initialize(opts));
+        dragon.setVariant(1);
+        dragon.setVariant(0);
     }
 
     // 3. SettingsPanel::shutdown() drops canvases & ImGui context.
@@ -2093,26 +1978,17 @@ void testGpuD3D12VolumetricRenderAndBenchmark() {
     opts.offset = {0.0f, 0.0f};
     opts.pngDecoder = platform::decodePngBytes;
 
-    AnyaTheme anyaHd, anyaPx;
-    AgentTheme ds(AgentKind::DeepSeek), gem(AgentKind::Gemini);
-    struct Target { HumanoidTheme* theme; int variant; const char* name; };
-    const Target targets[4] = {
-        {&anyaHd, 0, "anya_hd"},
-        {&anyaPx, 1, "anya_pixel"},
-        {&ds,     4, "deepseek_hd"},
-        {&gem,    0, "gemini_hd"}
-    };
-
+    AgentTheme ds(AgentKind::DeepSeek);
     const float dpi = 1.75f;
     const int cellW = 280;
     const int cellH = 336;
-    Canvas2D sheet(cellW * 2, cellH * 4);
+    Canvas2D sheet(cellW * 2, cellH);
     fillBackdrop(sheet, ColorF::fromHex(0xECEEF2));
 
-    for (int i = 0; i < 4; ++i) {
-        opts.variantIndex = targets[i].variant;
-        EXPECT(targets[i].theme->initialize(opts));
-        targets[i].theme->onMonitorChanged(RectI{0, 0, 3840, 2160}, dpi, {1200.0f, 1000.0f});
+    {
+        opts.variantIndex = 0;
+        EXPECT(ds.initialize(opts));
+        ds.onMonitorChanged(RectI{0, 0, 3840, 2160}, dpi, {1200.0f, 1000.0f});
         for (int f = 0; f < 16; ++f) {
             InputSnapshot snap{};
             snap.cursorPos = {1200.0f + f * 8.0f, 1000.0f - f * 2.0f};
@@ -2122,13 +1998,13 @@ void testGpuD3D12VolumetricRenderAndBenchmark() {
             snap.monitorRect = RectI{0, 0, 3840, 2160};
             snap.dpiScale = dpi;
             snap.time = (f + 1) / 60.0;
-            targets[i].theme->update(snap, 1.0 / 60.0);
+            ds.update(snap, 1.0 / 60.0);
         }
 
         gpu::GpuFrameScene scene;
-        EXPECT(targets[i].theme->buildGpuScene(scene, dpi));
+        EXPECT(ds.buildGpuScene(scene, dpi));
         Canvas2D cpuOut(scene.widthPx, scene.heightPx);
-        targets[i].theme->renderCharacter(cpuOut, dpi);
+        ds.renderCharacter(cpuOut, dpi);
         Canvas2D gpuOut;
         double gpuMs = 0.0;
         EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuOut, &gpuMs));
@@ -2153,19 +2029,19 @@ void testGpuD3D12VolumetricRenderAndBenchmark() {
 
         // Composite side-by-side (Left=CPU, Right=D3D12 GPU)
         sheet.drawPbgra(cpuOut.data(), cpuOut.width(), cpuOut.height(),
-                        RectF{0.0f, static_cast<float>(i * cellH), static_cast<float>(cellW), static_cast<float>((i + 1) * cellH)});
+                        RectF{0.0f, 0.0f, static_cast<float>(cellW), static_cast<float>(cellH)});
         sheet.drawPbgra(gpuOut.data(), gpuOut.width(), gpuOut.height(),
-                        RectF{static_cast<float>(cellW), static_cast<float>(i * cellH), static_cast<float>(cellW * 2), static_cast<float>((i + 1) * cellH)});
+                        RectF{static_cast<float>(cellW), 0.0f, static_cast<float>(cellW * 2), static_cast<float>(cellH)});
 
         // Measure buildGpuScene CPU cost over 200 frames at 4K@175% DPI
         auto b0 = std::chrono::steady_clock::now();
         for (int k = 0; k < 200; ++k) {
             gpu::GpuFrameScene tmp;
-            (void)targets[i].theme->buildGpuScene(tmp, dpi);
+            (void)ds.buildGpuScene(tmp, dpi);
         }
         auto b1 = std::chrono::steady_clock::now();
         double buildAvgMs = std::chrono::duration<double, std::milli>(b1 - b0).count() / 200.0;
-        std::cout << "[PERF-GPU@175%] " << targets[i].name
+        std::cout << "[PERF-GPU@175%] deepseek_hd"
                   << " build_cpu_ms=" << std::fixed << std::setprecision(4) << buildAvgMs
                   << " gpu_rb_ms=" << std::setprecision(3) << gpuMs
                   << " opaque_ratio=" << std::setprecision(3) << ratio << "\n";
@@ -2323,18 +2199,18 @@ void testD3D12OverlayClickThrough() {
     opts.scale = 1.0f;
     opts.offset = {0.0f, 0.0f};
     opts.pngDecoder = platform::decodePngBytes;
-    AnyaTheme anya;
-    EXPECT(anya.initialize(opts));
-    anya.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {440.0f, 420.0f});
+    AgentTheme ds(AgentKind::DeepSeek);
+    EXPECT(ds.initialize(opts));
+    ds.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {440.0f, 420.0f});
     InputSnapshot snap{};
     snap.cursorPos = {440.0f, 420.0f};
     snap.monitorRect = RectI{0, 0, 1920, 1080};
     snap.dpiScale = 1.0f;
     snap.time = 1.0 / 60.0;
-    anya.update(snap, 1.0 / 60.0);
+    ds.update(snap, 1.0 / 60.0);
 
     gpu::GpuFrameScene scene;
-    EXPECT(anya.buildGpuScene(scene, 1.0f));
+    EXPECT(ds.buildGpuScene(scene, 1.0f));
     EXPECT(scene.widthPx > 0 && scene.heightPx > 0);
 
     HINSTANCE inst = GetModuleHandleW(nullptr);
@@ -2397,7 +2273,6 @@ void testGpuD3D12SettingsUiAndSwitching() {
 
     ControllerOptions cOpts{};
     cOpts.themeOverride = "deepseek";
-    cOpts.outfitOverride = "claude";
     cOpts.pngDecoder = platform::decodePngBytes;
     cOpts.registerThemesFn = registerAllThemes;
     AppController ctrl;
@@ -2531,126 +2406,68 @@ void testGpuD3D12SettingsUiAndSwitching() {
 void testCosplayStationOutfitAndHeadwear() {
     // 1. Catalog & config round-trip persistence
     const auto& cat = cosplayCatalog();
-    EXPECT(cat.size() == 5);
+    EXPECT(cat.size() == 1);
     {
         auto tmp = std::filesystem::temp_directory_path() / "animated_cursor_cosplay_cfg.ini";
         AppConfig a;
         a.themeId = "deepseek";
-        a.cosplayOutfit = "claude";
-        a.cosplayHeadwear = "gemini";
-        a.cosplayAppendage = "codex";
+        a.cosplayHeadwear = "none";
+        a.cosplayAppendage = "none";
         EXPECT(a.save(tmp));
         AppConfig b;
         EXPECT(b.load(tmp));
         EXPECT(b.themeId == "deepseek");
-        EXPECT(b.cosplayOutfit == "claude");
-        EXPECT(b.cosplayHeadwear == "gemini");
-        EXPECT(b.cosplayAppendage == "codex");
+        EXPECT(b.cosplayHeadwear == "none");
+        EXPECT(b.cosplayAppendage == "none");
         std::error_code ec;
         std::filesystem::remove(tmp, ec);
     }
 
-    // 2. Verify all 5 humanoid sprites split cleanly into 4 non-empty layers
-    const char* ids[5] = {"deepseek", "claude", "gemini", "codex", "anya"};
+    // 2. Verify DeepSeek sprite splits cleanly into head, outfit, headwear, and tail.
     const int cellW = 160;
     const int cellH = 192;
-    Canvas2D sheet(cellW * 7, cellH * 4);
+    Canvas2D sheet(cellW * 4, cellH);
     fillBackdrop(sheet, ColorF::fromHex(0xECEEF2));
 
-    auto drawRawInCell = [&](int col, int row, const RgbaImage& img) {
+    auto drawRawInCell = [&](int col, const RgbaImage& img) {
         if (!img.valid()) return;
         float fit = std::min(static_cast<float>(cellW - 14) / static_cast<float>(img.width),
                              static_cast<float>(cellH - 14) / static_cast<float>(img.height));
         float dw = img.width * fit;
         float dh = img.height * fit;
         float dx = col * cellW + (cellW - dw) * 0.5f;
-        float dy = row * cellH + (cellH - dh) - 6.0f;
+        float dy = (cellH - dh) - 6.0f;
         sheet.drawPbgra(img.pbgra.data(), img.width, img.height, RectF{dx, dy, dx + dw, dy + dh}, 1.0f, false);
     };
 
-    for (int i = 0; i < 5; ++i) {
-        RgbaImage raw, crown;
-        EXPECT(loadWardrobePoseImage(ids[i], "hd", HumanoidPose::Idle, 0, platform::decodePngBytes, raw));
-        if (std::string_view(ids[i]) == "deepseek") {
-            loadWardrobePoseImage(ids[i], "hd", HumanoidPose::Action, 0, platform::decodePngBytes, crown);
-        }
-        SplitCharacterLayers layers = splitCharacterSprite(
-            raw, ids[i], false, crown.valid() ? &crown : nullptr);
-        EXPECT(layers.headFace.hasOpaquePixels());
-        EXPECT(layers.outfit.hasOpaquePixels());
-        EXPECT(layers.headwear.hasOpaquePixels());
-        if (std::string_view(ids[i]) == "deepseek") {
-            EXPECT(layers.tail.hasOpaquePixels());
-        } else if (std::string_view(ids[i]) == "codex") {
-            EXPECT(layers.leftWing.hasOpaquePixels());
-            EXPECT(layers.rightWing.hasOpaquePixels());
-            EXPECT(layers.tail.hasOpaquePixels());
-        } else if (std::string_view(ids[i]) == "gemini") {
-            EXPECT(layers.tail.hasOpaquePixels());
-        }
-        drawRawInCell(i, 0, layers.headwear);
-        drawRawInCell(i, 1, layers.outfit);
-    }
+    RgbaImage raw, crown;
+    EXPECT(loadWardrobePoseImage("deepseek", "hd", HumanoidPose::Idle, 0, platform::decodePngBytes, raw));
+    loadWardrobePoseImage("deepseek", "hd", HumanoidPose::Action, 0, platform::decodePngBytes, crown);
+    SplitCharacterLayers layers = splitCharacterSprite(raw, "deepseek", false, crown.valid() ? &crown : nullptr);
+    EXPECT(layers.headFace.hasOpaquePixels());
+    EXPECT(layers.outfit.hasOpaquePixels());
+    EXPECT(layers.headwear.hasOpaquePixels());
+    EXPECT(layers.tail.hasOpaquePixels());
+    drawRawInCell(0, layers.headwear);
+    drawRawInCell(1, layers.outfit);
 
-    // 3. Row 2: 6 cross-agent cosplay combos + 1 pixel combo
-    struct Combo { const char* base; const char* outfit; const char* hw; const char* style; bool isPixel; };
-    const Combo combos[7] = {
-        {"deepseek", "claude",   "",         "hd",    false}, // 大肥鱼穿Claude (保留大铁盆)
-        {"deepseek", "claude",   "claude",   "hd",    false}, // 大肥鱼穿Claude全套
-        {"claude",   "deepseek", "deepseek", "hd",    false}, // Claude穿鲸鱼女仆+大铁盆
-        {"gemini",   "claude",   "deepseek", "hd",    false}, // Gemini穿Claude裙+大铁盆
-        {"codex",    "deepseek", "gemini",   "hd",    false}, // Codex穿女仆+猫耳
-        {"anya",     "claude",   "deepseek", "hd",    false}, // Anya穿Claude裙+大铁盆
-        {"deepseek", "claude",   "",         "pixel", true}   // Pixel大肥鱼穿Claude
-    };
-    for (int i = 0; i < 7; ++i) {
-        const auto& cb = combos[i];
-        RgbaImage baseRaw, outfitRaw, hwRaw, crownRaw;
-        EXPECT(loadWardrobePoseImage(cb.base, cb.style, HumanoidPose::Idle, 0, platform::decodePngBytes, baseRaw));
-        if (cb.outfit[0]) loadWardrobePoseImage(cb.outfit, cb.style, HumanoidPose::Idle, 0, platform::decodePngBytes, outfitRaw);
-        if (cb.hw[0] && std::string_view(cb.hw) != "none") {
-            loadWardrobePoseImage(cb.hw, cb.style, HumanoidPose::Idle, 0, platform::decodePngBytes, hwRaw);
-        }
-        if (std::string_view(cb.base) == "deepseek") {
-            loadWardrobePoseImage(cb.base, cb.style, HumanoidPose::Action, 0, platform::decodePngBytes, crownRaw);
-        }
-        CosplayComposeParams cp{cb.base, cb.outfit, cb.hw, "", HumanoidPose::Idle, 0, cb.isPixel};
-        RgbaImage comp = composeCosplayImage(
-            baseRaw,
-            outfitRaw.valid() ? &outfitRaw : nullptr,
-            hwRaw.valid() ? &hwRaw : nullptr,
-            crownRaw.valid() ? &crownRaw : nullptr,
-            cp);
-        EXPECT(comp.hasOpaquePixels());
-        drawRawInCell(i, 2, comp);
-    }
+    // Strip basin & hide tail check
+    CosplayComposeParams cpNoBasin{"deepseek", "", "none", "", HumanoidPose::Idle, 0, false};
+    RgbaImage noBasin = composeCosplayImage(raw, nullptr, nullptr, crown.valid() ? &crown : nullptr, cpNoBasin);
+    EXPECT(noBasin.hasOpaquePixels());
+    drawRawInCell(2, noBasin);
 
-    // 4. Row 3: DeepSeek wearing Claude outfit across poses (idle, run_0..3, pounce, sleep)
-    struct PoseSlot { HumanoidPose pose; int runIdx; };
-    const PoseSlot slots[7] = {
-        {HumanoidPose::Idle, 0},
-        {HumanoidPose::Run, 0},
-        {HumanoidPose::Run, 1},
-        {HumanoidPose::Run, 2},
-        {HumanoidPose::Run, 3},
-        {HumanoidPose::Pounce, 0},
-        {HumanoidPose::Sleep, 0}
-    };
-    for (int i = 0; i < 7; ++i) {
-        RgbaImage baseRaw, outfitRaw;
-        EXPECT(loadWardrobePoseImage("deepseek", "hd", slots[i].pose, slots[i].runIdx, platform::decodePngBytes, baseRaw));
-        EXPECT(loadWardrobePoseImage("claude", "hd", slots[i].pose, slots[i].runIdx, platform::decodePngBytes, outfitRaw));
-        CosplayComposeParams cp{"deepseek", "claude", "", "", slots[i].pose, slots[i].runIdx, false};
-        RgbaImage comp = composeCosplayImage(baseRaw, &outfitRaw, nullptr, nullptr, cp);
-        EXPECT(comp.hasOpaquePixels());
-        drawRawInCell(i, 3, comp);
-    }
+    CosplayComposeParams cpNoTail{"deepseek", "", "none", "none", HumanoidPose::Idle, 0, false};
+    RgbaImage noTail = composeCosplayImage(raw, nullptr, nullptr, crown.valid() ? &crown : nullptr, cpNoTail);
+    EXPECT(noTail.hasOpaquePixels());
+    drawRawInCell(3, noTail);
 
     EXPECT(sheet.savePng("sheet_cosplay_station.png"));
     printCanvasReport("sheet_cosplay_station", sheet);
 
-    // 5. End-to-end theme switch + GPU volumetric scene check
+    // 3. End-to-end accessory toggle + GPU volumetric scene check
     ThemeRuntimeOptions opts{};
+    opts.variantIndex = 0; // hd with basin & tail
     opts.scale = 1.0f;
     opts.pngDecoder = platform::decodePngBytes;
     AgentTheme ds(AgentKind::DeepSeek);
@@ -2660,11 +2477,11 @@ void testCosplayStationOutfitAndHeadwear() {
     ds.renderCharacter(baseCanvas, 1.0f);
     const uint64_t baseHash = baseCanvas.pixelHash();
 
-    ds.setCosplay("claude", "");
-    Canvas2D cosCanvas(160, 192);
-    ds.renderCharacter(cosCanvas, 1.0f);
-    EXPECT(cosCanvas.hasAnyOpaquePixel());
-    EXPECT(cosCanvas.pixelHash() != baseHash);
+    ds.setCosplay("", "none", "none");
+    Canvas2D strippedCanvas(160, 192);
+    ds.renderCharacter(strippedCanvas, 1.0f);
+    EXPECT(strippedCanvas.hasAnyOpaquePixel());
+    EXPECT(strippedCanvas.pixelHash() != baseHash);
 
 #ifdef _WIN32
     auto gpuDev = gpu::createPlatformGpuDevice();
@@ -2769,31 +2586,15 @@ double computeMeanAbsDiff(const Canvas2D& a, const Canvas2D& b) {
     return sum / static_cast<double>(n);
 }
 
-std::unique_ptr<HumanoidTheme> makeHumanoidById(const std::string& id) {
-    if (id == "anya") return std::make_unique<AnyaTheme>();
-    if (id == "gemini") return std::make_unique<AgentTheme>(AgentKind::Gemini);
-    if (id == "claude") return std::make_unique<AgentTheme>(AgentKind::Claude);
-    if (id == "codex") return std::make_unique<AgentTheme>(AgentKind::Codex);
-    return std::make_unique<AgentTheme>(AgentKind::DeepSeek);
-}
-
 } // namespace
 
 void testNoHeadTransparentCutoutHoles() {
-    struct Combo { const char* base; const char* outfit; const char* hw; };
+    struct Combo { int var; const char* hw; const char* app; };
     const Combo combos[] = {
-        {"deepseek", "", ""},
-        {"claude",   "", ""},
-        {"gemini",   "", ""},
-        {"codex",    "", ""},
-        {"anya",     "", ""},
-        {"deepseek", "claude", "claude"},
-        {"deepseek", "claude", "none"},
-        {"claude",   "deepseek", "deepseek"},
-        {"claude",   "", "none"},
-        {"gemini",   "claude", "deepseek"},
-        {"codex",    "deepseek", "gemini"},
-        {"anya",     "claude", "none"}
+        {0, "",     ""},
+        {0, "none", ""},
+        {0, "",     "none"},
+        {0, "none", "none"}
     };
 
     ThemeRuntimeOptions opts{};
@@ -2807,91 +2608,104 @@ void testNoHeadTransparentCutoutHoles() {
 #endif
 
     for (const auto& cb : combos) {
-        const bool isDefault = (cb.outfit[0] == '\0' && cb.hw[0] == '\0');
-        std::vector<int> vars;
-        if (isDefault) {
-            vars.push_back(0);
-            if (std::string_view(cb.base) == "deepseek") {
-                vars.push_back(4); // classic hd
-                vars.push_back(5); // pixel
-            } else {
-                vars.push_back(1); // pixel
-            }
-        } else {
-            vars.push_back(0);
-        }
-        for (int var : vars) {
-            opts.variantIndex = var;
-            opts.cosplayOutfit = cb.outfit;
-            opts.cosplayHeadwear = cb.hw;
-            auto theme = makeHumanoidById(cb.base);
-            EXPECT(theme->initialize(opts));
-            theme->onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
+        opts.variantIndex = cb.var;
+        opts.cosplayOutfit.clear();
+        opts.cosplayHeadwear = cb.hw;
+        opts.cosplayAppendage = cb.app;
+        AgentTheme theme(AgentKind::DeepSeek);
+        EXPECT(theme.initialize(opts));
+        theme.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
 
-            // Check idle + extreme volumetric yaw/pitch angles on CPU (and GPU on Windows).
-            const float yaws[3] = {-1.2f, 0.0f, 1.2f};
-            const float pitches[2] = {-0.34f, 0.34f};
-            for (float yaw : yaws) {
-                for (float pitch : pitches) {
-                    Canvas2D c(200, 224);
-                    theme->renderTurnSample(c, var, yaw, pitch,
-                                            (std::abs(yaw) > 0.5f) ? ChaseState::AccelerateRun : ChaseState::Idle,
-                                            1.0f, {100.0f, 188.0f}, 1.0f, 1.0f);
-                    int hx = 0, hy = 0;
-                    int holes = countEnclosedHeadHoles(c.data(), c.width(), c.height(), 32, &hx, &hy);
-                    if (holes > 0) {
-                        std::cerr << "[HEAD-HOLE] base=" << cb.base << " var=" << var
-                                  << " outfit=" << cb.outfit << " hw=" << cb.hw
-                                  << " yaw=" << yaw << " pitch=" << pitch
-                                  << " holes=" << holes << " first=(" << hx << "," << hy << ")\n";
-                    }
-                    EXPECT(holes == 0);
-                }
-            }
-
-            // Also verify pixel run_2 for Anya and run_1 for DeepSeek directly.
-            const bool isPixelVar = (std::string_view(cb.base) == "deepseek") ? (var == 5) : (var == 1);
-            if (isDefault && isPixelVar) {
-                Canvas2D rc(200, 224);
-                theme->renderRunFrameSample(rc, var, (std::string(cb.base) == "anya") ? 2 : 1,
-                                            {100.0f, 188.0f}, 1.0f, 1.0f);
+        const float yaws[3] = {-1.2f, 0.0f, 1.2f};
+        const float pitches[2] = {-0.34f, 0.34f};
+        const float maxYF = 0.48f;
+        for (float yaw : yaws) {
+            for (float pitch : pitches) {
+                Canvas2D c(200, 224);
+                theme.renderTurnSample(c, cb.var, yaw, pitch,
+                                       (std::abs(yaw) > 0.5f) ? ChaseState::AccelerateRun : ChaseState::Idle,
+                                       1.0f, {100.0f, 188.0f}, 1.0f, 1.0f);
                 int hx = 0, hy = 0;
-                int holes = countEnclosedHeadHoles(rc.data(), rc.width(), rc.height(), 32, &hx, &hy);
+                int holes = countEnclosedHeadHoles(c.data(), c.width(), c.height(), 32, &hx, &hy, maxYF);
                 if (holes > 0) {
-                    std::cerr << "[HEAD-HOLE-RUN] base=" << cb.base << " var=" << var
+                    std::cerr << "[HEAD-HOLE] var=" << cb.var
+                              << " hw=" << cb.hw << " app=" << cb.app
+                              << " yaw=" << yaw << " pitch=" << pitch
                               << " holes=" << holes << " first=(" << hx << "," << hy << ")\n";
                 }
                 EXPECT(holes == 0);
             }
+        }
 
 #ifdef _WIN32
-            InputSnapshot snap{};
-            snap.cursorPos = {380.0f, 440.0f};
-            snap.monitorRect = RectI{0, 0, 1920, 1080};
-            snap.dpiScale = 1.0f;
-            for (int f = 0; f < 10; ++f) {
-                snap.time = (f + 1) / 60.0;
-                theme->update(snap, 1.0 / 60.0);
-            }
-            gpu::GpuFrameScene scene;
-            EXPECT(theme->buildGpuScene(scene, 1.0f));
-            Canvas2D gpuOut;
-            EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuOut, nullptr));
-            int hx = 0, hy = 0;
-            int gpuHoles = countEnclosedHeadHoles(gpuOut.data(), gpuOut.width(), gpuOut.height(), 32, &hx, &hy);
-            if (gpuHoles > 0) {
-                std::cerr << "[HEAD-HOLE-GPU] base=" << cb.base << " var=" << var
-                          << " outfit=" << cb.outfit << " hw=" << cb.hw
-                          << " holes=" << gpuHoles << " first=(" << hx << "," << hy << ")\n";
-            }
-            EXPECT(gpuHoles == 0);
-#endif
+        InputSnapshot snap{};
+        snap.cursorPos = {380.0f, 440.0f};
+        snap.monitorRect = RectI{0, 0, 1920, 1080};
+        snap.dpiScale = 1.0f;
+        for (int f = 0; f < 10; ++f) {
+            snap.time = (f + 1) / 60.0;
+            theme.update(snap, 1.0 / 60.0);
         }
+        gpu::GpuFrameScene scene;
+        EXPECT(theme.buildGpuScene(scene, 1.0f));
+        Canvas2D gpuOut;
+        EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuOut, nullptr));
+        int hx = 0, hy = 0;
+        int gpuHoles = countEnclosedHeadHoles(gpuOut.data(), gpuOut.width(), gpuOut.height(), 32, &hx, &hy, maxYF);
+        if (gpuHoles > 0) {
+            std::cerr << "[HEAD-HOLE-GPU] var=" << cb.var
+                      << " hw=" << cb.hw << " app=" << cb.app
+                      << " holes=" << gpuHoles << " first=(" << hx << "," << hy << ")\n";
+        }
+        EXPECT(gpuHoles == 0);
+#endif
     }
     std::cout << "[PASS] testNoHeadTransparentCutoutHoles\n";
 }
 
 void testScrollWheelSomersaultAndSpin() {
+    // 0. Reversed vertical somersault helper, unified axis tie-break & FIFO horizontal wheel dedup.
+    EXPECT(somersaultDeltaFromWheelY(-120) > 0);
+    EXPECT(somersaultDeltaFromWheelY(120) < 0);
+    EXPECT(somersaultDeltaFromWheelY(0) == 0);
+    EXPECT(resolveWheelAxis(0, 0) == WheelDominantAxis::None);
+    EXPECT(resolveWheelAxis(120, 120) == WheelDominantAxis::Vertical);
+    EXPECT(resolveWheelAxis(15, 120) == WheelDominantAxis::Horizontal);
+    EXPECT(resolveWheelAxis(120, 15) == WheelDominantAxis::Vertical);
+    {
+        HorizontalWheelDedup dedup;
+        // Hook -> Raw within 30ms deduplicates to single +120.
+        EXPECT(dedup.acceptFromHook(120, false, 1.000) == 120);
+        EXPECT(dedup.acceptFromRaw(120, 1.005) == 0);
+        // Raw -> Hook within 30ms deduplicates to single -120.
+        EXPECT(dedup.acceptFromRaw(-120, 1.050) == -120);
+        EXPECT(dedup.acceptFromHook(-120, false, 1.055) == 0);
+        // Rapid 3-tick free-spin burst emits exact +360 across both sources.
+        int sum = 0;
+        sum += dedup.acceptFromHook(120, false, 2.000);
+        sum += dedup.acceptFromRaw(120, 2.002);
+        sum += dedup.acceptFromHook(120, false, 2.006);
+        sum += dedup.acceptFromRaw(120, 2.008);
+        sum += dedup.acceptFromHook(120, false, 2.012);
+        sum += dedup.acceptFromRaw(120, 2.015);
+        EXPECT(sum == 360);
+        // Varying high-res deltas & direction reversal match exact FIFO partner without overwriting.
+        int varSum = 0;
+        varSum += dedup.acceptFromHook(15, false, 2.500);
+        varSum += dedup.acceptFromHook(30, false, 2.503);
+        varSum += dedup.acceptFromHook(-120, false, 2.506);
+        varSum += dedup.acceptFromRaw(15, 2.508);
+        varSum += dedup.acceptFromRaw(30, 2.510);
+        varSum += dedup.acceptFromRaw(-120, 2.512);
+        EXPECT(varSum == -75);
+        // Software-injected event bypasses dedup unconditionally.
+        EXPECT(dedup.acceptFromRaw(120, 3.000) == 120);
+        EXPECT(dedup.acceptFromHook(120, true, 3.002) == 120);
+        // Events beyond 30ms window are accepted independently.
+        EXPECT(dedup.acceptFromHook(120, false, 4.000) == 120);
+        EXPECT(dedup.acceptFromRaw(120, 4.050) == 120);
+    }
+
     auto stepWheel = [&](ITheme& theme, int wy, int wx, int legacyW, int frames, Canvas2D& outCanvas,
                          double& outHzAfter) {
         theme.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {600.0f, 500.0f});
@@ -2926,8 +2740,8 @@ void testScrollWheelSomersaultAndSpin() {
     opts.scale = 1.0f;
     opts.pngDecoder = platform::decodePngBytes;
 
-    // 1. Directionality & axis separation across Humanoid, Cat, Toothless, Slime.
-    auto checkTheme = [&](const char* name, std::function<std::unique_ptr<ITheme>()> factory) {
+    // 1. Directionality & axis separation across DeepSeek, Cat, and Toothless.
+    auto checkTheme = [&](std::function<std::unique_ptr<ITheme>()> factory) {
         Canvas2D cUp, cDn, cRt, cLt, cLeg, cIdle;
         double hzMid = 0.0, hzSettled = 0.0;
         { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 0, 0, 0, 8, cIdle, hzSettled); }
@@ -2945,14 +2759,46 @@ void testScrollWheelSomersaultAndSpin() {
 
         Canvas2D cEnd;
         double hzEnd = 0.0;
-        { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 120, 0, 0, 65, cEnd, hzEnd); }
-        (void)name;
-        EXPECT(hzEnd < 120.0 || cEnd.hasAnyOpaquePixel());
+        { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 120, 0, 0, 120, cEnd, hzEnd); }
+        EXPECT(hzEnd < 120.0);
     };
-    checkTheme("deepseek", []() { return std::make_unique<AgentTheme>(AgentKind::DeepSeek); });
-    checkTheme("cat",      []() { return std::make_unique<CatTheme>(); });
-    checkTheme("toothless",[]() { return std::make_unique<ToothlessTheme>(); });
-    checkTheme("slime",    []() { return std::make_unique<SlimeTheme>(); });
+    checkTheme([]() { return std::make_unique<AgentTheme>(AgentKind::DeepSeek); });
+    checkTheme([]() { return std::make_unique<CatTheme>(); });
+    checkTheme([]() { return std::make_unique<DogTheme>(); });
+    checkTheme([]() { return std::make_unique<ToothlessTheme>(); });
+
+    // 1b. Small high-res side-wheel deltas (wx=15), tilt-wheel crosstalk (wx=120, wy=15), and exact ties (wx=wy=120).
+    auto checkSmallAndCrosstalk = [&](std::function<std::unique_ptr<ITheme>()> factory) {
+        Canvas2D cIdle, cSmallRt, cRt, cCross, cUp, cTie;
+        double hzIdle = 0.0, hzSmall = 0.0, hzRt = 0.0, hzCross = 0.0, hzUp = 0.0, hzTie = 0.0;
+        { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 0, 0, 0, 8, cIdle, hzIdle); }
+        { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 0, 15, 0, 8, cSmallRt, hzSmall); }
+        { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 0, 120, 0, 8, cRt, hzRt); }
+        { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 15, 120, 0, 8, cCross, hzCross); }
+        { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 120, 0, 0, 8, cUp, hzUp); }
+        { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 120, 120, 0, 8, cTie, hzTie); }
+        EXPECT(cSmallRt.pixelHash() != cIdle.pixelHash());
+        EXPECT(hzSmall >= 119.0);
+        EXPECT(cCross.pixelHash() == cRt.pixelHash());
+        EXPECT(hzCross >= 119.0);
+        EXPECT(cTie.pixelHash() == cUp.pixelHash());
+    };
+    checkSmallAndCrosstalk([]() { return std::make_unique<AgentTheme>(AgentKind::DeepSeek); });
+    checkSmallAndCrosstalk([]() { return std::make_unique<CatTheme>(); });
+    checkSmallAndCrosstalk([]() { return std::make_unique<DogTheme>(); });
+    checkSmallAndCrosstalk([]() { return std::make_unique<ToothlessTheme>(); });
+    {
+        std::vector<uint8_t> tmpGlbBytes;
+        EXPECT(buildProceduralTestGlb(tmpGlbBytes));
+        auto tmpGlbPath = std::filesystem::temp_directory_path() / "ac_wheel_proc_test.glb";
+        {
+            std::ofstream ofs(tmpGlbPath, std::ios::binary);
+            ofs.write(reinterpret_cast<const char*>(tmpGlbBytes.data()), static_cast<std::streamsize>(tmpGlbBytes.size()));
+        }
+        checkSmallAndCrosstalk([&]() { return std::make_unique<Model3DTheme>(tmpGlbPath, "m3d_test", "M3D"); });
+        std::error_code ec;
+        std::filesystem::remove(tmpGlbPath, ec);
+    }
 
     // 2. Contact sheet: sheet_scroll_wheel.png (4 rows x 7 angles) + zero clipping check.
     AgentTheme ds(AgentKind::DeepSeek);
@@ -3022,12 +2868,10 @@ void testBodyTypeProportionWarp() {
         std::filesystem::remove(tmpIni, ec);
     }
 
-    // 2. Contact sheet: 6 rows (5 chars + DeepSeek-in-Claude cosplay) x 3 body types
-    const char* ids[6] = {"anya", "deepseek", "claude", "gemini", "codex", "deepseek"};
-    const char* outfits[6] = {"", "", "", "", "", "claude"};
+    // 2. Contact sheet: DeepSeek hd x 3 body types
     const BodyType types[3] = {BodyType::Standard, BodyType::Chibi, BodyType::Mini};
     const int cw = 192, ch = 204;
-    Canvas2D sheet(cw * 3, ch * 6);
+    Canvas2D sheet(cw * 3, ch);
     fillBackdrop(sheet, ColorF::fromHex(0xECEEF2));
 
 #ifdef _WIN32
@@ -3035,40 +2879,39 @@ void testBodyTypeProportionWarp() {
     EXPECT(gpuDev != nullptr && gpuDev->isAvailable());
 #endif
 
-    for (int r = 0; r < 6; ++r) {
+    {
         uint64_t hashes[3]{};
         for (int c = 0; c < 3; ++c) {
             ThemeRuntimeOptions opts{};
+            opts.variantIndex = 0;
             opts.scale = 1.0f;
             opts.bodyType = types[c];
-            opts.cosplayOutfit = outfits[r];
             opts.pngDecoder = platform::decodePngBytes;
-            auto theme = makeHumanoidById(ids[r]);
-            EXPECT(theme->initialize(opts));
-            theme->onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
+            AgentTheme theme(AgentKind::DeepSeek);
+            EXPECT(theme.initialize(opts));
+            theme.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
             InputSnapshot snap{};
             snap.cursorPos = {500.0f, 500.0f};
             snap.monitorRect = RectI{0, 0, 1920, 1080};
             snap.dpiScale = 1.0f;
             snap.time = 1.0 / 60.0;
-            theme->update(snap, 1.0 / 60.0);
+            theme.update(snap, 1.0 / 60.0);
 
             Canvas2D cpuOut(cw, ch);
-            theme->renderCharacter(cpuOut, 1.0f);
+            theme.renderCharacter(cpuOut, 1.0f);
             hashes[c] = cpuOut.pixelHash();
             PixelStats st = cpuOut.computeStats(24);
             EXPECT(st.opaqueCount > 800);
             EXPECT(st.minX > 0 && st.maxX < cw - 1 && st.minY > 0 && st.maxY < ch - 1);
 
 #ifdef _WIN32
-            if (r == 1) {
+            {
                 gpu::GpuFrameScene scene;
-                EXPECT(theme->buildGpuScene(scene, 1.0f));
+                EXPECT(theme.buildGpuScene(scene, 1.0f));
                 Canvas2D gpuOut;
                 EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuOut, nullptr));
-                // Match canvas sizes via renderCharacter at exact req dimensions for MAD comparison
                 Canvas2D cpuMatch(scene.widthPx, scene.heightPx);
-                theme->renderCharacter(cpuMatch, 1.0f);
+                theme.renderCharacter(cpuMatch, 1.0f);
                 const PixelStats cs = cpuMatch.computeStats(20);
                 const PixelStats gs = gpuOut.computeStats(20);
                 const double ratio = static_cast<double>(gs.opaqueCount) / std::max<size_t>(1, cs.opaqueCount);
@@ -3080,8 +2923,8 @@ void testBodyTypeProportionWarp() {
             }
 #endif
             sheet.drawPbgra(cpuOut.data(), cw, ch,
-                            RectF{static_cast<float>(c * cw), static_cast<float>(r * ch),
-                                  static_cast<float>((c + 1) * cw), static_cast<float>((r + 1) * ch)});
+                            RectF{static_cast<float>(c * cw), 0.0f,
+                                  static_cast<float>((c + 1) * cw), static_cast<float>(ch)});
         }
         EXPECT(hashes[0] != hashes[1] && hashes[1] != hashes[2]);
     }
@@ -3096,9 +2939,9 @@ void testDeepSeekLive2DAndComponentPhysics() {
     EXPECT(gpuDev != nullptr && gpuDev->isAvailable());
 #endif
 
-    // 1. Live2D DeepSeek contact sheet (4 Live2D variants x 5 poses) + head hole check + cosplay fallback
+    // 1. Retained DeepSeek hd variant contact sheet (5 poses) + head hole check
     const int cw = 188, ch = 204;
-    Canvas2D liveSheet(cw * 5, ch * 4);
+    Canvas2D liveSheet(cw * 5, ch);
     fillBackdrop(liveSheet, ColorF::fromHex(0xECEEF2));
     struct PoseEntry { HumanoidExpr expr; ChaseState loco; };
     const PoseEntry poses[5] = {
@@ -3108,9 +2951,9 @@ void testDeepSeekLive2DAndComponentPhysics() {
         {HumanoidExpr::Normal,   ChaseState::PounceAir},
         {HumanoidExpr::Sleep,    ChaseState::Idle}
     };
-    for (int v = 0; v < 4; ++v) {
+    {
         ThemeRuntimeOptions opts{};
-        opts.variantIndex = v;
+        opts.variantIndex = 0;
         opts.scale = 1.0f;
         opts.bodyType = BodyType::Chibi;
         opts.pngDecoder = platform::decodePngBytes;
@@ -3120,23 +2963,22 @@ void testDeepSeekLive2DAndComponentPhysics() {
         HumanoidTheme& dsBase = ds;
         for (int p = 0; p < 5; ++p) {
             Canvas2D cell(cw, ch);
-            dsBase.renderStateSample(cell, poses[p].expr, v, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.45f, 1.0f,
+            dsBase.renderStateSample(cell, poses[p].expr, 0, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.45f, 1.0f,
                                      poses[p].loco, 0.8f, (p == 3) ? 12.0f : 0.0f, 1.0f);
             PixelStats st = cell.computeStats(24);
             EXPECT(st.opaqueCount > 600);
             if (poses[p].expr != HumanoidExpr::Sleep) {
-                const float maxYF = (v == 1 || v == 3) ? 0.34f : 0.48f;
                 int hx = 0, hy = 0;
-                int holes = countEnclosedHeadHoles(cell.data(), cell.width(), cell.height(), 32, &hx, &hy, maxYF);
+                int holes = countEnclosedHeadHoles(cell.data(), cell.width(), cell.height(), 32, &hx, &hy, 0.48f);
                 if (holes > 0) {
-                    std::cerr << "[LIVE2D-HOLE] var=" << v << " pose=" << p
+                    std::cerr << "[HD-HOLE] pose=" << p
                               << " holes=" << holes << " first=(" << hx << "," << hy << ")\n";
                 }
                 EXPECT(holes == 0);
             }
             liveSheet.drawPbgra(cell.data(), cw, ch,
-                                RectF{static_cast<float>(p * cw), static_cast<float>(v * ch),
-                                      static_cast<float>((p + 1) * cw), static_cast<float>((v + 1) * ch)});
+                                RectF{static_cast<float>(p * cw), 0.0f,
+                                      static_cast<float>((p + 1) * cw), static_cast<float>(ch)});
         }
 #ifdef _WIN32
         InputSnapshot snap{};
@@ -3149,20 +2991,19 @@ void testDeepSeekLive2DAndComponentPhysics() {
         EXPECT(ds.buildGpuScene(scene, 1.0f));
         Canvas2D gpuOut;
         EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuOut, nullptr));
-        const float maxYF = (v == 1 || v == 3) ? 0.34f : 0.48f;
-        EXPECT(countEnclosedHeadHoles(gpuOut.data(), gpuOut.width(), gpuOut.height(), 32, nullptr, nullptr, maxYF) == 0);
+        EXPECT(countEnclosedHeadHoles(gpuOut.data(), gpuOut.width(), gpuOut.height(), 32, nullptr, nullptr, 0.48f) == 0);
 #endif
     }
     EXPECT(liveSheet.savePng("sheet_deepseek_live2d.png"));
     printCanvasReport("sheet_deepseek_live2d", liveSheet);
 
-    // 2. Verify live2d_small wearing Claude outfit + stripped basin (hd donor fallback)
+    // 2. Verify hd with stripped basin & hidden tail
     {
         ThemeRuntimeOptions opts{};
         opts.variantIndex = 0;
         opts.scale = 1.0f;
-        opts.cosplayOutfit = "claude";
         opts.cosplayHeadwear = "none";
+        opts.cosplayAppendage = "none";
         opts.pngDecoder = platform::decodePngBytes;
         AgentTheme ds(AgentKind::DeepSeek);
         EXPECT(ds.initialize(opts));
@@ -3173,41 +3014,33 @@ void testDeepSeekLive2DAndComponentPhysics() {
         EXPECT(countEnclosedHeadHoles(c.data(), cw, ch, 32) == 0);
     }
 
-    // 3. Componentized appendage swapping sheet (6 combos)
-    struct AppCombo { const char* base; const char* outfit; const char* hw; const char* app; };
-    const AppCombo appCombos[6] = {
-        {"deepseek", "", "",         "codex"},
-        {"deepseek", "", "",         "none"},
-        {"anya",     "", "",         "deepseek"},
-        {"claude",   "", "deepseek", "codex"},
-        {"codex",    "", "",         "none"},
-        {"codex",    "", "",         "deepseek"}
+    // 3. Componentized DeepSeek accessory toggling sheet (default, no basin, no tail, no basin+tail)
+    struct AppCombo { const char* hw; const char* app; };
+    const AppCombo appCombos[4] = {
+        {"",     ""},
+        {"none", ""},
+        {"",     "none"},
+        {"none", "none"}
     };
-    Canvas2D appSheet(cw * 6, ch);
+    Canvas2D appSheet(cw * 4, ch);
     fillBackdrop(appSheet, ColorF::fromHex(0xECEEF2));
-    for (int i = 0; i < 6; ++i) {
+    uint64_t baseHash = 0;
+    for (int i = 0; i < 4; ++i) {
         const auto& ac = appCombos[i];
-        ThemeRuntimeOptions baseOpts{};
-        baseOpts.scale = 1.0f;
-        baseOpts.pngDecoder = platform::decodePngBytes;
-        auto baseT = makeHumanoidById(ac.base);
-        EXPECT(baseT->initialize(baseOpts));
-        baseT->onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
-        Canvas2D baseC(cw, ch);
-        baseT->renderStateSample(baseC, HumanoidExpr::Normal, 0, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.25f);
-        const uint64_t baseHash = baseC.pixelHash();
-
-        ThemeRuntimeOptions cosOpts = baseOpts;
-        cosOpts.cosplayOutfit = ac.outfit;
+        ThemeRuntimeOptions cosOpts{};
+        cosOpts.variantIndex = 0;
+        cosOpts.scale = 1.0f;
         cosOpts.cosplayHeadwear = ac.hw;
         cosOpts.cosplayAppendage = ac.app;
-        auto cosT = makeHumanoidById(ac.base);
-        EXPECT(cosT->initialize(cosOpts));
-        cosT->onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
+        cosOpts.pngDecoder = platform::decodePngBytes;
+        AgentTheme cosT(AgentKind::DeepSeek);
+        EXPECT(cosT.initialize(cosOpts));
+        cosT.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
         Canvas2D cosC(cw, ch);
-        cosT->renderStateSample(cosC, HumanoidExpr::Normal, 0, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.25f);
+        static_cast<HumanoidTheme&>(cosT).renderStateSample(cosC, HumanoidExpr::Normal, 0, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.25f);
         EXPECT(cosC.computeStats(24).opaqueCount > 800);
-        EXPECT(cosC.pixelHash() != baseHash);
+        if (i == 0) baseHash = cosC.pixelHash();
+        else EXPECT(cosC.pixelHash() != baseHash);
         EXPECT(countEnclosedHeadHoles(cosC.data(), cw, ch, 32) == 0);
         appSheet.drawPbgra(cosC.data(), cw, ch,
                            RectF{static_cast<float>(i * cw), 0.0f,
@@ -3216,26 +3049,18 @@ void testDeepSeekLive2DAndComponentPhysics() {
     EXPECT(appSheet.savePng("sheet_component_appendages.png"));
     printCanvasReport("sheet_component_appendages", appSheet);
 
-    // 4. Real-time hair, tail, and wing physics time strip + CPU<->D3D12 parity
-    struct PhysTarget { const char* id; int var; const char* label; bool checkMultiGpu; };
-    const PhysTarget physTargets[4] = {
-        {"deepseek", 0, "ds_live2d_small", true},
-        {"deepseek", 3, "ds_live2d_adult", true},
-        {"codex",    0, "codex_wings",     true},
-        {"claude",   0, "claude_hair",     false}
-    };
-    Canvas2D physSheet(cw * 6, ch * 4);
+    // 4. Real-time hair and tail physics time strip + CPU<->D3D12 parity
+    Canvas2D physSheet(cw * 6, ch);
     fillBackdrop(physSheet, ColorF::fromHex(0xECEEF2));
-    for (int r = 0; r < 4; ++r) {
-        const auto& pt = physTargets[r];
+    {
         ThemeRuntimeOptions opts{};
-        opts.variantIndex = pt.var;
+        opts.variantIndex = 0;
         opts.scale = 1.0f;
         opts.bodyType = BodyType::Chibi;
         opts.pngDecoder = platform::decodePngBytes;
-        auto theme = makeHumanoidById(pt.id);
-        EXPECT(theme->initialize(opts));
-        theme->onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
+        AgentTheme theme(AgentKind::DeepSeek);
+        EXPECT(theme.initialize(opts));
+        theme.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
 
         std::vector<uint64_t> hashes;
         for (int f = 0; f < 36; ++f) {
@@ -3246,40 +3071,43 @@ void testDeepSeekLive2DAndComponentPhysics() {
             // Drive happy click bounce + soft cursor sway to excite tail wag, wing flap, and hair ripple.
             snap.cursorPos = {500.0f + std::sin(static_cast<float>(snap.time * 4.5)) * 120.0f, 500.0f};
             if (f == 1) snap.leftClicked = true;
-            theme->update(snap, 1.0 / 60.0);
+            theme.update(snap, 1.0 / 60.0);
 
             if (f % 6 == 0) {
                 const int col = f / 6;
-                LayerRequest req = theme->characterLayerRequest();
+                LayerRequest req = theme.characterLayerRequest();
                 Canvas2D cpuC(req.width, req.height);
-                theme->renderCharacter(cpuC, 1.0f);
+                theme.renderCharacter(cpuC, 1.0f);
                 hashes.push_back(cpuC.pixelHash());
                 float fit = std::min(static_cast<float>(cw) / std::max(1, req.width),
                                      static_cast<float>(ch) / std::max(1, req.height));
                 float dw = req.width * fit;
                 float dh = req.height * fit;
                 physSheet.drawPbgra(cpuC.data(), req.width, req.height,
-                                    RectF{col * cw + (cw - dw) * 0.5f, r * ch + (ch - dh),
-                                          col * cw + (cw + dw) * 0.5f, (r + 1) * static_cast<float>(ch)});
+                                    RectF{col * cw + (cw - dw) * 0.5f, ch - dh,
+                                          col * cw + (cw + dw) * 0.5f, static_cast<float>(ch)});
 
 #ifdef _WIN32
-                if (col == 3 && pt.checkMultiGpu) {
+                if (col == 3) {
                     gpu::GpuFrameScene scene;
-                    EXPECT(theme->buildGpuScene(scene, 1.0f));
-                    std::cout << "[ARTICULATED-GPU] " << pt.label << " layers=" << scene.sprites.size() << "\n";
-                    EXPECT(scene.sprites.size() >= 2);
+                    EXPECT(theme.buildGpuScene(scene, 1.0f));
+                    std::cout << "[ARTICULATED-GPU] ds_hd"
+                              << " sprites=" << scene.sprites.size()
+                              << " meshes2D=" << scene.meshes2D.size() << "\n";
+                    EXPECT(scene.sprites.size() + scene.meshes2D.size() >= 2);
                     Canvas2D gpuOut;
                     EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuOut, nullptr));
                     Canvas2D cpuMatch(scene.widthPx, scene.heightPx);
-                    theme->renderCharacter(cpuMatch, 1.0f);
+                    theme.renderCharacter(cpuMatch, 1.0f);
                     const PixelStats cs = cpuMatch.computeStats(20);
                     const PixelStats gs = gpuOut.computeStats(20);
                     const double ratio = static_cast<double>(gs.opaqueCount) / std::max<size_t>(1, cs.opaqueCount);
                     const double mad = computeMeanAbsDiff(cpuMatch, gpuOut);
-                    std::cout << "[PHYS-PARITY] " << pt.label << " ratio=" << std::fixed << std::setprecision(3)
+                    std::cout << "[PHYS-PARITY] ds_hd ratio=" << std::fixed << std::setprecision(3)
                               << ratio << " mad=" << std::setprecision(2) << mad << "\n";
-                    EXPECT(ratio >= 0.88 && ratio <= 1.12);
-                    EXPECT(mad < 4.0);
+                    EXPECT(ratio >= 0.86 && ratio <= 1.12);
+                    // GPU renders 4-node curved SpringChain2D sub-layers while CPU fallback uses rigid pivot rotation.
+                    EXPECT(mad < 6.0);
                 }
 #endif
             }
@@ -3293,6 +3121,788 @@ void testDeepSeekLive2DAndComponentPhysics() {
     EXPECT(physSheet.savePng("sheet_hair_tail_physics.png"));
     printCanvasReport("sheet_hair_tail_physics", physSheet);
     std::cout << "[PASS] testDeepSeekLive2DAndComponentPhysics\n";
+}
+
+void testChaseUpperLeftNoOscillationAndCorners() {
+    RectI mon{0, 0, 1920, 1080};
+    constexpr float dt = 1.0f / 60.0f;
+    const ChaseProfile profiles[6] = {
+        ChaseProfile::cat(), ChaseProfile::dog(), ChaseProfile::toothless(),
+        ChaseProfile::anya(), ChaseProfile::chibiAgent(), ChaseProfile::slime()
+    };
+    const char* names[6] = {"cat", "dog", "toothless", "anya", "chibiAgent", "slime"};
+
+    // 1. Exact reproduction of the old ~3.8 Hz upper-left limit cycle after non-teleport move down-right.
+    for (int p = 0; p < 6; ++p) {
+        ChaseController cc(profiles[p]);
+        Vec2 cur{700.0f, 360.0f};
+        cc.reset(cur, mon, 1.0f, 1.0f, {0.0f, 0.0f});
+        int xSignFlips = 0;
+        int prevSign = 0;
+        ChaseOutput last{};
+        for (int i = 0; i < 220; ++i) {
+            Vec2 dv = (i < 16) ? Vec2{14.0f, 20.0f} : Vec2{};
+            cur += dv;
+            ChaseInput in{};
+            in.cursorPos = cur;
+            in.cursorDelta = dv;
+            in.cursorSpeed = length2(dv) / dt;
+            in.quietSeconds = (i >= 16) ? (i - 15) * dt : 0.0;
+            in.monitorRect = mon;
+            in.scale = 1.0f;
+            in.dpiScale = 1.0f;
+            in.allowPounce = true;
+            last = cc.step(in, dt);
+            if (i >= 45 && std::abs(last.velocity.x) > 35.0f) {
+                int sgn = (last.velocity.x >= 0.0f) ? 1 : -1;
+                if (prevSign != 0 && sgn != prevSign) ++xSignFlips;
+                prevSign = sgn;
+            }
+        }
+        std::cout << "[ARCH-C] " << names[p] << " upper_left_flips=" << xSignFlips
+                  << " final_dist=" << std::fixed << std::setprecision(1)
+                  << length2(last.desiredTarget - last.position) << "px\n";
+        EXPECT(xSignFlips <= 2);
+        EXPECT(last.state == ChaseState::Idle && last.atHome);
+    }
+
+    // 2. Top-left (90,115) and all 4 corners in BOTH Chase and Direct modes.
+    const Vec2 corners[4] = {{90.0f, 115.0f}, {1830.0f, 115.0f}, {90.0f, 990.0f}, {1830.0f, 990.0f}};
+    for (int mode = 0; mode < 2; ++mode) {
+        const bool direct = (mode == 1);
+        for (Vec2 c : corners) {
+            ChaseController cc(ChaseProfile::anya());
+            cc.reset({960.0f, 540.0f}, mon, 1.0f, 1.0f, {0.0f, 0.0f});
+            int lateFlips = 0;
+            int prevSign = 0;
+            Vec2 cur{960.0f, 540.0f};
+            ChaseOutput o{};
+            for (int i = 0; i < 200; ++i) {
+                Vec2 next = (i < 24) ? lerp2({960.0f, 540.0f}, c, static_cast<float>(i + 1) / 24.0f) : c;
+                Vec2 dv = next - cur;
+                cur = next;
+                ChaseInput in{};
+                in.cursorPos = cur;
+                in.cursorDelta = dv;
+                in.cursorSpeed = length2(dv) / dt;
+                in.quietSeconds = (i >= 24) ? (i - 23) * dt : 0.0;
+                in.monitorRect = mon;
+                in.directFollow = direct;
+                in.allowPounce = !direct;
+                o = cc.step(in, dt);
+                EXPECT(std::isfinite(o.position.x) && std::isfinite(o.position.y));
+                EXPECT(o.position.x >= mon.left && o.position.x <= mon.right);
+                EXPECT(o.position.y >= mon.top && o.position.y <= mon.bottom);
+                if (i >= 110 && std::abs(o.velocity.x) > 40.0f) {
+                    int sgn = (o.velocity.x >= 0.0f) ? 1 : -1;
+                    if (prevSign != 0 && sgn != prevSign) ++lateFlips;
+                    prevSign = sgn;
+                }
+            }
+            EXPECT(lateFlips <= 1);
+            EXPECT(o.state == ChaseState::Idle && o.speed < 20.0f);
+        }
+    }
+
+    // 3. Monotonic rightward start from rest (zero backward retreat).
+    {
+        ChaseController cc(ChaseProfile::anya());
+        Vec2 cur{600.0f, 500.0f};
+        cc.reset(cur, mon, 1.0f, 1.0f, {0.0f, 0.0f});
+        float startX = cc.lastOutput().position.x;
+        float minX = startX;
+        for (int i = 0; i < 18; ++i) {
+            Vec2 dv{10.0f, 0.0f};
+            cur += dv;
+            ChaseInput in{};
+            in.cursorPos = cur;
+            in.cursorDelta = dv;
+            in.cursorSpeed = 600.0f;
+            in.monitorRect = mon;
+            in.allowPounce = false;
+            ChaseOutput o = cc.step(in, dt);
+            minX = std::min(minX, o.position.x);
+        }
+        EXPECT(minX >= startX - 2.0f);
+    }
+
+    // 4. Proactive radial CBF dodge on 600 px/s cursor sweep toward stationary pet.
+    {
+        ChaseProfile prof = ChaseProfile::anya();
+        ChaseController cc(prof);
+        Vec2 cur{500.0f, 500.0f};
+        cc.reset(cur, mon, 1.0f, 1.0f, {0.0f, 0.0f});
+        Vec2 petBody{cc.lastOutput().position.x, cc.lastOutput().position.y + prof.bodyCenterOffsetY};
+        float minNd = 99.0f;
+        for (int i = 0; i < 40; ++i) {
+            Vec2 toPet = petBody - cur;
+            Vec2 dv = toPet * (10.0f / std::max(1e-3f, length2(toPet))); // 600 px/s toward pet!
+            cur += dv;
+            ChaseInput in{};
+            in.cursorPos = cur;
+            in.cursorDelta = dv;
+            in.cursorSpeed = 600.0f;
+            in.monitorRect = mon;
+            in.allowPounce = false;
+            ChaseOutput o = cc.step(in, dt);
+            float nd = std::hypot((o.position.x - cur.x) / prof.focusAvoidRadiusX,
+                                  (o.position.y + prof.bodyCenterOffsetY - cur.y) / prof.focusAvoidRadiusY);
+            minNd = std::min(minNd, nd);
+        }
+        EXPECT(minNd >= 0.94f);
+    }
+    std::cout << "[PASS] testChaseUpperLeftNoOscillationAndCorners\n";
+}
+
+void testToothlessCatGradeMotion() {
+    ThemeRuntimeOptions opts{};
+    opts.variantIndex = 0;
+    opts.scale = 1.0f;
+    ToothlessTheme tl;
+    EXPECT(tl.initialize(opts));
+    tl.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {600.0f, 500.0f});
+
+    // Verify lifecycle progression: Idle -> Sit (1.2s) -> Sleep (3.2s) -> Wait doesn't wake -> Move wakes.
+    constexpr double dt = 1.0 / 60.0;
+    const int cw = 260, ch = 260;
+    Canvas2D sheet(cw * 6, ch);
+    fillBackdrop(sheet, ColorF::fromHex(0xECEEF2));
+    double t = 0.0;
+    auto capture = [&](int col) {
+        LayerRequest req = tl.characterLayerRequest();
+        Canvas2D c(req.width, req.height);
+        tl.renderCharacter(c, 1.0f);
+        EXPECT(c.computeStats(24).opaqueCount > 600);
+        sheet.drawPbgra(c.data(), req.width, req.height,
+                        RectF{static_cast<float>(col * cw), 0.0f,
+                              static_cast<float>((col + 1) * cw), static_cast<float>(ch)});
+    };
+
+    InputSnapshot snap{};
+    snap.monitorRect = RectI{0, 0, 1920, 1080};
+    snap.dpiScale = 1.0f;
+    snap.cursorPos = {600.0f, 500.0f};
+    // Run frame 0..10: Idle
+    for (int i = 0; i < 10; ++i) { t += dt; snap.time = t; tl.update(snap, dt); }
+    capture(0);
+    // Quiet 1.5s: Sit
+    for (int i = 0; i < 90; ++i) { t += dt; snap.time = t; tl.update(snap, dt); }
+    capture(1);
+    // Quiet to 3.8s: Sleep
+    for (int i = 0; i < 140; ++i) { t += dt; snap.time = t; tl.update(snap, dt); }
+    EXPECT(tl.recommendedHz(120) <= 20.0);
+    capture(2);
+    // Wait cursor while sleeping MUST NOT wake Toothless!
+    snap.semanticCursor = CursorSemantic::Wait;
+    for (int i = 0; i < 20; ++i) { t += dt; snap.time = t; tl.update(snap, dt); }
+    EXPECT(tl.recommendedHz(120) <= 20.0);
+    // Wheel roll burst -> continuous wheel drive wakes & spins
+    snap.semanticCursor = CursorSemantic::Arrow;
+    snap.wheelDeltaY = 120;
+    t += dt; snap.time = t; tl.update(snap, dt);
+    snap.wheelDeltaY = 0;
+    for (int i = 0; i < 10; ++i) { t += dt; snap.time = t; tl.update(snap, dt); }
+    EXPECT(tl.recommendedHz(120) >= 60.0);
+    capture(3);
+    // Horizontal wheel spin
+    snap.wheelDeltaX = 120;
+    t += dt; snap.time = t; tl.update(snap, dt);
+    snap.wheelDeltaX = 0;
+    for (int i = 0; i < 10; ++i) { t += dt; snap.time = t; tl.update(snap, dt); }
+    capture(4);
+    // Fast chase sprint
+    snap.cursorPos = {1100.0f, 520.0f};
+    snap.delta = {500.0f, 20.0f};
+    snap.speed = 3000.0f;
+    t += dt; snap.time = t; tl.update(snap, dt);
+    snap.delta = {};
+    snap.speed = 0.0f;
+    for (int i = 0; i < 12; ++i) { t += dt; snap.time = t; tl.update(snap, dt); }
+    capture(5);
+
+    EXPECT(sheet.savePng("sheet_toothless_catgrade.png"));
+    printCanvasReport("sheet_toothless_catgrade", sheet);
+    std::cout << "[PASS] testToothlessCatGradeMotion\n";
+}
+
+void testDogBreedsAndMotion() {
+    ThemeRuntimeOptions opts{};
+    opts.variantIndex = 0;
+    opts.scale = 1.0f;
+    DogTheme dog;
+    EXPECT(dog.initialize(opts));
+    dog.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {600.0f, 500.0f});
+
+    // 1. Verify all 5 breeds render distinct, crisp images across Idle/Run/Bark/HappyPet/Sleep.
+    constexpr int kBreedCount = static_cast<int>(DogBreed::Count);
+    const ColorF sheetBg = ColorF::fromHex(0xECEEF2);
+    const DogBreed breeds[kBreedCount] = {DogBreed::Samoyed, DogBreed::Shiba, DogBreed::Golden, DogBreed::Corgi, DogBreed::Husky};
+    const DogState states[5] = {DogState::Idle, DogState::Run, DogState::Bark, DogState::HappyPet, DogState::Sleep};
+    const float yaws[5] = {-0.45f, 1.05f, -0.35f, -0.22f, -0.55f};
+    const float times[5] = {0.20f, 0.35f, 0.30f, 0.35f, 0.50f};
+
+    {
+        const int cw = 180, ch = 180;
+        Canvas2D sheet(cw * 5, ch * kBreedCount);
+        fillBackdrop(sheet, sheetBg);
+        uint64_t idleHashes[kBreedCount]{};
+        for (int r = 0; r < kBreedCount; ++r) {
+            for (int c = 0; c < 5; ++c) {
+                Canvas2D cell(cw, ch);
+                DogSampleParams sp{};
+                sp.state = states[c];
+                sp.breed = breeds[r];
+                sp.timeSec = times[c];
+                sp.yawRad = yaws[c];
+                sp.origin = {cw * 0.5f, ch * 0.72f};
+                sp.scale = 1.05f;
+                dog.renderStateSample(cell, sp);
+                EXPECT(cell.computeStats(24).opaqueCount > 500);
+                if (c == 0) idleHashes[r] = cell.pixelHash();
+                sheet.drawPbgra(cell.data(), cw, ch,
+                                RectF{static_cast<float>(c * cw), static_cast<float>(r * ch),
+                                      static_cast<float>((c + 1) * cw), static_cast<float>((r + 1) * ch)});
+            }
+        }
+        for (int i = 0; i < kBreedCount; ++i) {
+            for (int j = i + 1; j < kBreedCount; ++j) EXPECT(idleHashes[i] != idleHashes[j]);
+        }
+        EXPECT(sheet.savePng("sheet_dog.png"));
+        printCanvasReport("sheet_dog", sheet);
+    }
+
+    // 2. 2.5x zoomed close-up verification sheet (3x2): all 5 breeds Idle + Golden HappyPet & 3D Tennis Ball.
+    {
+        const int cw = 380, ch = 400;
+        Canvas2D sheet(cw * 3, ch * 2);
+        fillBackdrop(sheet, sheetBg);
+        struct DogCloseCase { int col, row; ColorF badge; DogBreed breed; DogState st; float yaw, yFrac; bool withBall; };
+        const DogCloseCase cases[6] = {
+            {0, 0, ColorF::fromHex(0x4DA6F6), DogBreed::Samoyed, DogState::Idle,     -0.38f, 0.74f, false},
+            {1, 0, ColorF::fromHex(0xD8782C), DogBreed::Shiba,   DogState::Idle,     -0.38f, 0.74f, false},
+            {2, 0, ColorF::fromHex(0xF0BE60), DogBreed::Golden,  DogState::Idle,     -0.38f, 0.74f, false},
+            {0, 1, ColorF::fromHex(0xE69440), DogBreed::Corgi,   DogState::Idle,     -0.38f, 0.76f, false},
+            {1, 1, ColorF::fromHex(0x22A5D8), DogBreed::Husky,   DogState::Idle,     -0.38f, 0.74f, false},
+            {2, 1, ColorF::fromHex(0x9FD23A), DogBreed::Golden,  DogState::HappyPet, -0.18f, 0.76f, true}
+        };
+        for (int i = 0; i < 6; ++i) {
+            const auto& cs = cases[i];
+            const float x0 = cs.col * static_cast<float>(cw);
+            const float y0 = cs.row * static_cast<float>(ch);
+            Path2D card;
+            card.addRoundedRect({x0 + 8.0f, y0 + 8.0f, x0 + cw - 8.0f, y0 + ch - 8.0f}, 14.0f);
+            sheet.fillPath(card, ColorF::fromHex(0xE1E5EC));
+            drawCandidateBadgeLocal(sheet, {x0 + 22.0f, y0 + 22.0f}, static_cast<char>('1' + i), cs.badge);
+            DogSampleParams sp{};
+            sp.state = cs.st;
+            sp.breed = cs.breed;
+            sp.timeSec = 0.30f;
+            sp.yawRad = cs.yaw;
+            sp.origin = {x0 + cw * (cs.withBall ? 0.39f : 0.50f), y0 + ch * cs.yFrac};
+            sp.scale = cs.withBall ? 1.95f : 2.50f;
+            dog.renderStateSample(sheet, sp);
+            if (cs.withBall) {
+                dog.renderTennisBallSample(sheet, {x0 + cw * 0.76f, y0 + ch * 0.74f}, 1.9f, 1.0f);
+            }
+        }
+        EXPECT(sheet.savePng("sheet_dog_closeup.png"));
+        printCanvasReport("sheet_dog_closeup", sheet);
+    }
+
+    // 2b. Multi-angle turntable sheet (5 breeds x [Front 0, 3/4 -0.52, Side Profile +1.25, Rear-3/4 +2.35]) at 2.0x.
+    {
+        const int cw = 280, ch = 260;
+        Canvas2D sheet(cw * 4, ch * kBreedCount);
+        fillBackdrop(sheet, sheetBg);
+        const float angs[4] = {0.0f, -0.52f, 1.25f, 2.35f};
+        for (int r = 0; r < kBreedCount; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                const float x0 = c * static_cast<float>(cw);
+                const float y0 = r * static_cast<float>(ch);
+                Path2D card;
+                card.addRoundedRect({x0 + 6.0f, y0 + 6.0f, x0 + cw - 6.0f, y0 + ch - 6.0f}, 12.0f);
+                sheet.fillPath(card, ColorF::fromHex(0xE1E5EC));
+                DogSampleParams sp{};
+                sp.state = DogState::Idle;
+                sp.breed = breeds[r];
+                sp.timeSec = 0.25f;
+                sp.yawRad = angs[c];
+                sp.origin = {x0 + cw * 0.50f, y0 + ch * 0.76f};
+                sp.scale = 2.00f;
+                dog.renderStateSample(sheet, sp);
+            }
+        }
+        EXPECT(sheet.savePng("sheet_dog_angles.png"));
+        printCanvasReport("sheet_dog_angles", sheet);
+    }
+
+    // 3. Lifecycle & interaction verification: Idle -> Sit -> Sleep -> Wait doesn't wake -> Wheel wakes -> Bark -> DragBall.
+    constexpr double dt = 1.0 / 60.0;
+    double t = 0.0;
+    InputSnapshot snap{};
+    snap.monitorRect = RectI{0, 0, 1920, 1080};
+    snap.dpiScale = 1.0f;
+    snap.cursorPos = {600.0f, 500.0f};
+    for (int i = 0; i < 10; ++i) { t += dt; snap.time = t; dog.update(snap, dt); }
+    for (int i = 0; i < 90; ++i) { t += dt; snap.time = t; dog.update(snap, dt); }
+    for (int i = 0; i < 140; ++i) { t += dt; snap.time = t; dog.update(snap, dt); }
+    EXPECT(dog.recommendedHz(120) <= 20.0);
+
+    snap.semanticCursor = CursorSemantic::Wait;
+    for (int i = 0; i < 20; ++i) { t += dt; snap.time = t; dog.update(snap, dt); }
+    EXPECT(dog.recommendedHz(120) <= 20.0);
+
+    snap.semanticCursor = CursorSemantic::Arrow;
+    snap.wheelDeltaY = -120;
+    t += dt; snap.time = t; dog.update(snap, dt);
+    snap.wheelDeltaY = 0;
+    for (int i = 0; i < 8; ++i) { t += dt; snap.time = t; dog.update(snap, dt); }
+    EXPECT(dog.recommendedHz(120) >= 60.0);
+
+    snap.dragging = true;
+    for (int i = 0; i < 12; ++i) {
+        snap.cursorPos.x += 12.0f;
+        snap.delta = {12.0f, 0.0f};
+        snap.speed = 720.0f;
+        t += dt; snap.time = t;
+        dog.update(snap, dt);
+    }
+    LayerRequest breq = dog.propLayerRequest();
+    EXPECT(breq.visible && breq.width > 0 && breq.height > 0);
+    Canvas2D ballCanvas(breq.width, breq.height);
+    dog.renderProp(ballCanvas, 1.0f);
+    EXPECT(ballCanvas.computeStats(24).opaqueCount > 200);
+
+    snap.dragging = false;
+    snap.delta = {};
+    snap.speed = 0.0f;
+    snap.leftClicked = true;
+    t += dt; snap.time = t; dog.update(snap, dt);
+    snap.leftClicked = false;
+    for (int i = 0; i < 10; ++i) { t += dt; snap.time = t; dog.update(snap, dt); }
+    LayerRequest creq = dog.characterLayerRequest();
+    Canvas2D barkCanvas(creq.width, creq.height);
+    dog.renderCharacter(barkCanvas, 1.0f);
+    EXPECT(barkCanvas.computeStats(24).opaqueCount > 500);
+
+    std::cout << "[PASS] testDogBreedsAndMotion\n";
+}
+
+void testDogGpuSdf3DAndParity() {
+#ifdef _WIN32
+    const auto tInit0 = std::chrono::steady_clock::now();
+    auto gpuDev = gpu::createPlatformGpuDevice();
+    const double d3d12InitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tInit0).count();
+    EXPECT(gpuDev != nullptr && gpuDev->isAvailable());
+    if (!gpuDev || !gpuDev->isAvailable()) return;
+    std::cout << "[PERF-INIT] d3d12_init_ms=" << std::fixed << std::setprecision(2) << d3d12InitMs << "\n";
+    EXPECT(d3d12InitMs < 1500.0);
+
+    ThemeRuntimeOptions opts{};
+    opts.variantIndex = 0;
+    opts.scale = 1.0f;
+    DogTheme dog;
+    EXPECT(dog.initialize(opts));
+    dog.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {600.0f, 500.0f});
+
+    const ColorF sheetBg = ColorF::fromHex(0xECEEF2);
+    constexpr int kBreedCount = static_cast<int>(DogBreed::Count);
+    const DogBreed breeds[kBreedCount] = {DogBreed::Samoyed, DogBreed::Shiba, DogBreed::Golden, DogBreed::Corgi, DogBreed::Husky};
+
+    // 0. Measure lazy shader compile on first dog frame + steady-state GPU frame time.
+    {
+        DogSampleParams sp{};
+        sp.state = DogState::Idle;
+        sp.breed = DogBreed::Samoyed;
+        sp.timeSec = 0.25f;
+        sp.yawRad = -0.38f;
+        sp.origin = {170.0f, 265.0f};
+        sp.scale = 2.0f;
+        gpu::GpuFrameScene firstScene;
+        EXPECT(dog.buildStateSampleGpuScene(firstScene, sp, 340, 340));
+        firstScene.widthPx = 340;
+        firstScene.heightPx = 340;
+        firstScene.globalAlpha = 255;
+        Canvas2D firstOut;
+        const auto tFirst0 = std::chrono::steady_clock::now();
+        EXPECT(gpuDev->renderSceneToCanvasForTest(firstScene, firstOut));
+        const double firstFrameMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tFirst0).count();
+        double steadyGpuMs = 0.0;
+        EXPECT(gpuDev->renderSceneToCanvasForTest(firstScene, firstOut, &steadyGpuMs));
+        std::cout << "[PERF-INIT] dog_first_frame_ms=" << std::fixed << std::setprecision(2) << firstFrameMs
+                  << " dog_steady_gpu_ms=" << std::setprecision(3) << steadyGpuMs << "\n";
+        EXPECT(firstFrameMs < 1500.0);
+        EXPECT(steadyGpuMs < 10.0);
+    }
+
+    // 0b. End-to-end live AppController GPU routing for all 5 dog breeds + D3D12 overlay present.
+    {
+        ControllerOptions cOpts{};
+        cOpts.themeOverride = "dog";
+        cOpts.variantOverride = 0;
+        cOpts.pngDecoder = platform::decodePngBytes;
+        cOpts.registerThemesFn = registerAllThemes;
+        AppController ctrl;
+        EXPECT(ctrl.init(cOpts));
+        InputSnapshot snap{};
+        snap.cursorPos = {600.0f, 500.0f};
+        snap.monitorRect = RectI{0, 0, 1920, 1080};
+        snap.dpiScale = 1.0f;
+        snap.systemCursorVisible = true;
+        snap.time = 0.1;
+
+        for (int b = 0; b < kBreedCount; ++b) {
+            EXPECT(ctrl.activateTheme("dog", b));
+            ctrl.onMonitorChanged(snap.monitorRect, snap.dpiScale, snap.cursorPos);
+            FrameOutput fo = ctrl.stepFrame(snap, 1.0 / 60.0, true);
+            EXPECT(fo.charReq.visible);
+            EXPECT(ctrl.hasCharGpuScene());
+            EXPECT(ctrl.charGpuScene().hasDogSdf3D);
+            Canvas2D liveOut;
+            EXPECT(gpuDev->renderSceneToCanvasForTest(ctrl.charGpuScene(), liveOut));
+            const size_t opq = liveOut.computeStats(24).opaqueCount;
+            std::cout << "[LIVE-GPU-DOG] breed=" << b << " opaque=" << opq << "\n";
+            EXPECT(opq > 1500);
+        }
+
+        // Verify DirectComposition overlay surface accepts dog GpuFrameScene.
+        HINSTANCE inst = GetModuleHandleW(nullptr);
+        const wchar_t* clsName = L"AnimatedCursor.TestDogOverlay";
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = testOverlayWndProc;
+        wc.hInstance = inst;
+        wc.lpszClassName = clsName;
+        EXPECT(RegisterClassExW(&wc) != 0);
+        auto surf = gpuDev->createOverlaySurface(inst, clsName, false);
+        EXPECT(surf != nullptr);
+        if (surf) {
+            EXPECT(surf->presentScene(ctrl.charGpuScene(), 320, 280, true));
+            surf.reset();
+        }
+        UnregisterClassW(clsName, inst);
+    }
+
+    // 1. CPU vs GPU parity check across all 5 breeds + airborne PounceAir & Bark (active-pixel MAD!).
+    {
+        struct ParityCase { const char* name; DogBreed breed; DogState state; float yaw; float scale; float timeSec; };
+        const ParityCase pCases[] = {
+            {"samoyed_idle", DogBreed::Samoyed, DogState::Idle,     -0.40f, 2.50f, 0.25f},
+            {"shiba_idle",   DogBreed::Shiba,   DogState::Idle,     -0.38f, 2.00f, 0.25f},
+            {"golden_happy", DogBreed::Golden,  DogState::HappyPet, -0.22f, 2.00f, 0.30f},
+            {"corgi_pounce", DogBreed::Corgi,   DogState::PounceAir,-0.35f, 1.80f, 0.30f},
+            {"husky_bark",   DogBreed::Husky,   DogState::Bark,     -0.32f, 1.80f, 0.30f}
+        };
+        for (const auto& pc : pCases) {
+            const int tw = 340, th = 340;
+            DogSampleParams sp{};
+            sp.state = pc.state;
+            sp.breed = pc.breed;
+            sp.timeSec = pc.timeSec;
+            sp.yawRad = pc.yaw;
+            sp.origin = {tw * 0.50f, th * 0.78f};
+            sp.scale = pc.scale;
+            Canvas2D cpuOut(tw, th), gpuOut;
+            dog.renderStateSample(cpuOut, sp);
+            gpu::GpuFrameScene scene;
+            EXPECT(dog.buildStateSampleGpuScene(scene, sp, tw, th));
+            scene.widthPx = tw;
+            scene.heightPx = th;
+            scene.globalAlpha = 255;
+            double gpuMs = 0.0;
+            EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuOut, &gpuMs));
+            EXPECT(gpuOut.width() == tw && gpuOut.height() == th);
+
+            const size_t totalPx = static_cast<size_t>(tw) * th;
+            const uint8_t* cp = cpuOut.data();
+            const uint8_t* gp = gpuOut.data();
+            size_t cpuOpaque = 0, gpuOpaque = 0, activePx = 0;
+            double sumAbsActive = 0.0;
+            for (size_t i = 0; i < totalPx; ++i) {
+                const bool ca = (cp[i * 4 + 3] > 24);
+                const bool ga = (gp[i * 4 + 3] > 24);
+                if (ca) ++cpuOpaque;
+                if (ga) ++gpuOpaque;
+                EXPECT(gp[i * 4 + 0] <= gp[i * 4 + 3] &&
+                       gp[i * 4 + 1] <= gp[i * 4 + 3] &&
+                       gp[i * 4 + 2] <= gp[i * 4 + 3]);
+                if (ca || ga) {
+                    ++activePx;
+                    for (int ch = 0; ch < 4; ++ch) {
+                        sumAbsActive += std::abs(static_cast<int>(cp[i * 4 + ch]) - static_cast<int>(gp[i * 4 + ch]));
+                    }
+                }
+            }
+            const double ratio = static_cast<double>(gpuOpaque) / std::max<size_t>(1, cpuOpaque);
+            const double activeMad = sumAbsActive / std::max<double>(1.0, static_cast<double>(activePx) * 4.0);
+            std::cout << "[PERF-GPU-DOG] case=" << pc.name << " gpu_rb_ms=" << std::fixed << std::setprecision(3) << gpuMs
+                      << " opaque_ratio=" << ratio << " active_mad=" << std::setprecision(2) << activeMad << "\n";
+            EXPECT(ratio >= 0.97 && ratio <= 1.03);
+            EXPECT(activeMad < 2.5);
+        }
+    }
+
+    // 2. Verify GPU FX overlay ("WOOF!" / HappyPet hearts) composites cleanly and differs from Idle.
+    {
+        const int tw = 360, th = 360;
+        DogSampleParams sp{};
+        sp.breed = DogBreed::Samoyed;
+        sp.timeSec = 0.30f;
+        sp.yawRad = -0.32f;
+        sp.origin = {tw * 0.50f, th * 0.76f};
+        sp.scale = 2.0f;
+        gpu::GpuFrameScene sIdle, sBark;
+        sp.state = DogState::Idle;
+        EXPECT(dog.buildStateSampleGpuScene(sIdle, sp, tw, th));
+        sIdle.widthPx = tw; sIdle.heightPx = th; sIdle.globalAlpha = 255;
+        sp.state = DogState::Bark;
+        EXPECT(dog.buildStateSampleGpuScene(sBark, sp, tw, th));
+        sBark.widthPx = tw; sBark.heightPx = th; sBark.globalAlpha = 255;
+        Canvas2D cIdle, cBark;
+        EXPECT(gpuDev->renderSceneToCanvasForTest(sIdle, cIdle));
+        EXPECT(gpuDev->renderSceneToCanvasForTest(sBark, cBark));
+        EXPECT(cIdle.pixelHash() != cBark.pixelHash());
+    }
+
+    // 3. 3.0x GPU close-up sheet (3x2): all 5 breeds Idle + Shiba Bark with "WOOF!" FX.
+    {
+        const int cw = 420, ch = 440;
+        Canvas2D sheet(cw * 3, ch * 2);
+        fillBackdrop(sheet, sheetBg);
+        struct Case { int col, row; ColorF badge; DogBreed breed; DogState st; float yaw, yFrac; };
+        const Case cases[6] = {
+            {0, 0, ColorF::fromHex(0x4DA6F6), DogBreed::Samoyed, DogState::Idle,     -0.38f, 0.75f},
+            {1, 0, ColorF::fromHex(0x2D8F5A), DogBreed::Shiba,   DogState::Idle,     -0.38f, 0.75f},
+            {2, 0, ColorF::fromHex(0xD94B43), DogBreed::Golden,  DogState::Idle,     -0.38f, 0.75f},
+            {0, 1, ColorF::fromHex(0xE85A78), DogBreed::Corgi,   DogState::Idle,     -0.38f, 0.77f},
+            {1, 1, ColorF::fromHex(0x22A5D8), DogBreed::Husky,   DogState::Idle,     -0.38f, 0.75f},
+            {2, 1, ColorF::fromHex(0xF0BE60), DogBreed::Golden,  DogState::HappyPet, -0.22f, 0.78f}
+        };
+        for (int i = 0; i < 6; ++i) {
+            const auto& cs = cases[i];
+            const float x0 = cs.col * static_cast<float>(cw);
+            const float y0 = cs.row * static_cast<float>(ch);
+            Path2D card;
+            card.addRoundedRect({x0 + 8.0f, y0 + 8.0f, x0 + cw - 8.0f, y0 + ch - 8.0f}, 14.0f);
+            sheet.fillPath(card, ColorF::fromHex(0xDDE2EB));
+            drawCandidateBadgeLocal(sheet, {x0 + 22.0f, y0 + 22.0f}, static_cast<char>('1' + i), cs.badge);
+            DogSampleParams sp{};
+            sp.state = cs.st;
+            sp.breed = cs.breed;
+            sp.timeSec = 0.30f;
+            sp.yawRad = cs.yaw;
+            sp.origin = {cw * 0.50f, ch * cs.yFrac};
+            sp.scale = (cs.st == DogState::HappyPet) ? 2.65f : 3.00f;
+            gpu::GpuFrameScene scene;
+            EXPECT(dog.buildStateSampleGpuScene(scene, sp, cw, ch));
+            scene.widthPx = cw; scene.heightPx = ch; scene.globalAlpha = 255;
+            Canvas2D cell;
+            EXPECT(gpuDev->renderSceneToCanvasForTest(scene, cell));
+            sheet.drawPbgra(cell.data(), cw, ch, RectF{x0, y0, x0 + cw, y0 + ch});
+        }
+        EXPECT(sheet.savePng("sheet_dog_gpu_closeup.png"));
+        printCanvasReport("sheet_dog_gpu_closeup", sheet);
+    }
+
+    // 4. 2.2x GPU turntable sheet (5 breeds x [Front 0, 3/4 -0.52, Profile +1.25, Rear-3/4 +2.35]).
+    {
+        const int cw = 300, ch = 280;
+        Canvas2D sheet(cw * 4, ch * kBreedCount);
+        fillBackdrop(sheet, sheetBg);
+        const float angs[4] = {0.0f, -0.52f, 1.25f, 2.35f};
+        for (int r = 0; r < kBreedCount; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                const float x0 = c * static_cast<float>(cw);
+                const float y0 = r * static_cast<float>(ch);
+                Path2D card;
+                card.addRoundedRect({x0 + 6.0f, y0 + 6.0f, x0 + cw - 6.0f, y0 + ch - 6.0f}, 12.0f);
+                sheet.fillPath(card, ColorF::fromHex(0xDDE2EB));
+                DogSampleParams sp{};
+                sp.state = DogState::Idle;
+                sp.breed = breeds[r];
+                sp.timeSec = 0.25f;
+                sp.yawRad = angs[c];
+                sp.origin = {cw * 0.50f, ch * 0.76f};
+                sp.scale = 2.20f;
+                gpu::GpuFrameScene scene;
+                EXPECT(dog.buildStateSampleGpuScene(scene, sp, cw, ch));
+                scene.widthPx = cw; scene.heightPx = ch; scene.globalAlpha = 255;
+                Canvas2D cell;
+                EXPECT(gpuDev->renderSceneToCanvasForTest(scene, cell));
+                sheet.drawPbgra(cell.data(), cw, ch, RectF{x0, y0, x0 + cw, y0 + ch});
+            }
+        }
+        EXPECT(sheet.savePng("sheet_dog_gpu_angles.png"));
+        printCanvasReport("sheet_dog_gpu_angles", sheet);
+    }
+    std::cout << "[PASS] testDogGpuSdf3DAndParity\n";
+#else
+    std::cout << "[SKIP] testDogGpuSdf3DAndParity (non-Windows)\n";
+#endif
+}
+
+void testHumanoidGpuMesh2DAndFacialRig() {
+#ifdef _WIN32
+    auto gpuDev = gpu::createPlatformGpuDevice();
+    EXPECT(gpuDev != nullptr && gpuDev->isAvailable());
+#endif
+    const int cw = 188, ch = 204;
+    Canvas2D sheet(cw * 5, ch);
+    fillBackdrop(sheet, ColorF::fromHex(0xECEEF2));
+
+    {
+        ThemeRuntimeOptions opts{};
+        opts.variantIndex = 0;
+        opts.scale = 1.0f;
+        opts.bodyType = BodyType::Chibi;
+        opts.pngDecoder = platform::decodePngBytes;
+        AgentTheme theme(AgentKind::DeepSeek);
+        EXPECT(theme.initialize(opts));
+        theme.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
+
+        // 5 columns: idle open, gaze right, click happy, long quiet blink/drowsy, GPU D3D12 mesh render
+        uint64_t hashes[4]{};
+        for (int c = 0; c < 4; ++c) {
+            int steps = (c == 0) ? 4 : (c == 1) ? 14 : (c == 2) ? 18 : 260;
+            InputSnapshot snap{};
+            snap.monitorRect = RectI{0, 0, 1920, 1080};
+            snap.dpiScale = 1.0f;
+            for (int i = 0; i < steps; ++i) {
+                snap.time = (i + 1) / 60.0;
+                snap.cursorPos = (c == 1) ? Vec2{760.0f, 440.0f} : Vec2{500.0f, 500.0f};
+                snap.leftClicked = (c == 2 && i == 2);
+                theme.update(snap, 1.0 / 60.0);
+            }
+            LayerRequest req = theme.characterLayerRequest();
+            Canvas2D cpuC(req.width, req.height);
+            theme.renderCharacter(cpuC, 1.0f);
+            hashes[c] = cpuC.pixelHash();
+            EXPECT(cpuC.computeStats(24).opaqueCount > 600);
+            EXPECT(countEnclosedHeadHoles(cpuC.data(), req.width, req.height, 32) == 0);
+            sheet.drawPbgra(cpuC.data(), req.width, req.height,
+                            RectF{static_cast<float>(c * cw), 0.0f,
+                                  static_cast<float>((c + 1) * cw), static_cast<float>(ch)});
+        }
+        EXPECT(hashes[0] != hashes[2]);
+
+#ifdef _WIN32
+        InputSnapshot snap{};
+        snap.cursorPos = {660.0f, 470.0f};
+        snap.monitorRect = RectI{0, 0, 1920, 1080};
+        snap.dpiScale = 1.0f;
+        snap.time = 0.20;
+        theme.update(snap, 1.0 / 60.0);
+        gpu::GpuFrameScene scene;
+        EXPECT(theme.buildGpuScene(scene, 1.0f));
+        EXPECT(!scene.meshes2D.empty());
+        Canvas2D gpuOut;
+        EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuOut, nullptr));
+        const uint8_t* gp = gpuOut.data();
+        const size_t totalPx = static_cast<size_t>(gpuOut.width()) * gpuOut.height();
+        for (size_t p = 0; p < totalPx; ++p) {
+            EXPECT(gp[p * 4 + 0] <= gp[p * 4 + 3] &&
+                   gp[p * 4 + 1] <= gp[p * 4 + 3] &&
+                   gp[p * 4 + 2] <= gp[p * 4 + 3]);
+        }
+        EXPECT(gpuOut.computeStats(24).opaqueCount > 600);
+        sheet.drawPbgra(gpuOut.data(), gpuOut.width(), gpuOut.height(),
+                        RectF{static_cast<float>(4 * cw), 0.0f,
+                              static_cast<float>(5 * cw), static_cast<float>(ch)});
+#endif
+    }
+    EXPECT(sheet.savePng("sheet_humanoid_mesh2d_facial.png"));
+    printCanvasReport("sheet_humanoid_mesh2d_facial", sheet);
+    std::cout << "[PASS] testHumanoidGpuMesh2DAndFacialRig\n";
+}
+
+void testGlbLoaderAndD3D12Mesh3DToon() {
+    // 1. Procedural rigged GLB v2 sanity test
+    std::vector<uint8_t> testGlbBytes;
+    EXPECT(buildProceduralTestGlb(testGlbBytes));
+    GlbModel procModel;
+    std::string loadErr;
+    EXPECT(loadGlbFromMemory(testGlbBytes.data(), testGlbBytes.size(), platform::decodePngBytes, procModel, &loadErr));
+    EXPECT(!procModel.submeshes.empty() && procModel.bones.size() >= 2 && procModel.hasSkin);
+
+    // 2. Drop-in ThemeRegistry discovery + HotReloadWatcher .glb/.vrm detection
+    {
+        auto tmpDir = std::filesystem::temp_directory_path() / "ac_glb_dropin_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tmpDir, ec);
+        std::filesystem::create_directories(tmpDir / "models", ec);
+        const auto modelFile = tmpDir / "models" / "test_custom.glb";
+        {
+            std::ofstream ofs(modelFile, std::ios::binary);
+            ofs.write(reinterpret_cast<const char*>(testGlbBytes.data()), static_cast<std::streamsize>(testGlbBytes.size()));
+        }
+        ThemeRegistry reg;
+        reg.setExternalModelLoader([](const std::filesystem::path& p, ThemeMetadata& outMeta) -> std::unique_ptr<ITheme> {
+            if (!Model3DTheme::probeModelFile(p, outMeta)) return nullptr;
+            return std::make_unique<Model3DTheme>(p, outMeta.id, outMeta.displayName, outMeta.accentColor);
+        });
+        reg.scanExternalDirectory(tmpDir);
+        EXPECT(reg.findById("model3d_test_custom") != nullptr);
+
+        HotReloadWatcher watcher;
+        watcher.setAsyncMode(false);
+        watcher.configure({}, {tmpDir});
+        watcher.poll(0.0);
+        {
+            std::ofstream ofs(modelFile, std::ios::binary | std::ios::app);
+            ofs.put('\0');
+        }
+        auto e1 = watcher.poll(1.0);
+        auto e2 = watcher.poll(2.0);
+        EXPECT(e1.themesChanged || e2.themesChanged);
+        std::filesystem::remove_all(tmpDir, ec);
+    }
+
+    // 3. Verify reusable Model3DTheme + D3D12 Toon pipeline with procedural GLB (bundled broken models removed).
+    std::filesystem::path tempFallback = std::filesystem::temp_directory_path() / "ac_proc_test.glb";
+    {
+        std::ofstream ofs(tempFallback, std::ios::binary);
+        ofs.write(reinterpret_cast<const char*>(testGlbBytes.data()), static_cast<std::streamsize>(testGlbBytes.size()));
+    }
+    Model3DTheme m3d(tempFallback, "proc_3d", "Procedural 3D");
+    ThemeRuntimeOptions opts{};
+    opts.scale = 1.0f;
+    opts.pngDecoder = platform::decodePngBytes;
+    EXPECT(m3d.initialize(opts));
+    EXPECT(m3d.isLoaded());
+    m3d.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
+    {
+        Canvas2D cpuC(196, 196);
+        m3d.renderCharacter(cpuC, 1.0f);
+        EXPECT(cpuC.computeStats(24).opaqueCount > 500);
+    }
+
+#ifdef _WIN32
+    auto gpuDev = gpu::createPlatformGpuDevice();
+    EXPECT(gpuDev != nullptr && gpuDev->isAvailable());
+    const int cw = 196;
+    uint64_t angleHashes[4]{};
+    for (int i = 0; i < 4; ++i) {
+        float yaw = static_cast<float>(i) * (kTau / 4.0f);
+        gpu::GpuFrameScene scene;
+        EXPECT(m3d.buildSampleScene(scene, Model3DState::Idle, yaw, 0.25f, cw, 1.0f, 1.0f));
+        Canvas2D gpuOut;
+        EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuOut, nullptr));
+        EXPECT(gpuOut.computeStats(24).opaqueCount > 500);
+        const uint8_t* gp = gpuOut.data();
+        const size_t totalPx = static_cast<size_t>(gpuOut.width()) * gpuOut.height();
+        for (size_t p = 0; p < totalPx; ++p) {
+            EXPECT(gp[p * 4 + 0] <= gp[p * 4 + 3] &&
+                   gp[p * 4 + 1] <= gp[p * 4 + 3] &&
+                   gp[p * 4 + 2] <= gp[p * 4 + 3]);
+        }
+        angleHashes[i] = gpuOut.pixelHash();
+    }
+    EXPECT(angleHashes[0] != angleHashes[1] || angleHashes[0] != angleHashes[2]);
+#endif
+
+    std::error_code ec;
+    std::filesystem::remove(tempFallback, ec);
+    std::cout << "[PASS] testGlbLoaderAndD3D12Mesh3DToon\n";
 }
 
 int main() {
@@ -3313,6 +3923,7 @@ int main() {
     testChaseSpeedCompletionTimeScaling();
     testDirectFollowModeNoDetach();
     testChaseTrackingResponsiveness();
+    testChaseUpperLeftNoOscillationAndCorners();
     testEnglishTypingCursorVisibility();
     testDpiResponsiveSettingsAndCursor();
     testSystemCursorHideSync();
@@ -3333,6 +3944,11 @@ int main() {
     testScrollWheelSomersaultAndSpin();
     testBodyTypeProportionWarp();
     testDeepSeekLive2DAndComponentPhysics();
+    testToothlessCatGradeMotion();
+    testDogBreedsAndMotion();
+    testDogGpuSdf3DAndParity();
+    testHumanoidGpuMesh2DAndFacialRig();
+    testGlbLoaderAndD3D12Mesh3DToon();
     testD3D12OverlayClickThrough();
 
     if (g_failures == 0) {

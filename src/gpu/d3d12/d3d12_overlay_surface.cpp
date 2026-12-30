@@ -44,6 +44,7 @@ public:
             moveIfNeeded(screenX, screenY, false);
             return true;
         }
+        if (scene.hasDogSdf3D && !dev_.ensureDogSdf3DPipeline()) return false;
         if (!ensureSwapChain(scene.widthPx, scene.heightPx)) return false;
 
         const UINT bb = swapChain_->GetCurrentBackBufferIndex();
@@ -54,10 +55,20 @@ public:
         D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvHeap_->GetCPUDescriptorHandleForHeapStart();
         rtv.ptr += static_cast<SIZE_T>(bb) * rtvInc_;
 
+        const D3D12_CPU_DESCRIPTOR_HANDLE* dsvPtr = nullptr;
+        D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
+        if (!scene.meshes3D.empty()) {
+            if (!dev_.createOrResizeDepthBuffer(width_, height_, depthBuf_, dsvHeap_, depthW_, depthH_)) {
+                return false;
+            }
+            dsv = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
+            dsvPtr = &dsv;
+        }
+
         ID3D12GraphicsCommandList* cmd = nullptr;
         if (!dev_.beginFrame(cmd)) return false;
         dev_.transition(cmd, rt, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        dev_.recordSceneDraws(cmd, rtv, scene);
+        dev_.recordSceneDraws(cmd, rtv, dsvPtr, scene);
         dev_.transition(cmd, rt, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
         const uint64_t sig = dev_.submitFrame(false);
         if (sig == 0) return false;
@@ -168,6 +179,9 @@ private:
         dcompVisual_.Reset();
         dcompTarget_.Reset();
         swapChain_.Reset();
+        depthBuf_.Reset();
+        depthW_ = 0;
+        depthH_ = 0;
         width_ = 0;
         height_ = 0;
     }
@@ -239,9 +253,13 @@ private:
     ComPtr<IDCompositionTarget> dcompTarget_;
     ComPtr<IDCompositionVisual> dcompVisual_;
     ComPtr<ID3D12DescriptorHeap> rtvHeap_;
+    ComPtr<ID3D12DescriptorHeap> dsvHeap_;
+    ComPtr<ID3D12Resource> depthBuf_;
     ComPtr<ID3D12Resource> backBuffers_[kFrameCount];
     uint64_t backBufferFence_[kFrameCount]{};
     uint32_t rtvInc_ = 0;
+    int depthW_ = 0;
+    int depthH_ = 0;
     int width_ = 0;
     int height_ = 0;
     int lastX_ = 0;

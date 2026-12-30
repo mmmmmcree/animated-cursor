@@ -21,7 +21,7 @@ namespace ac::gpu::d3d12_detail {
 using Microsoft::WRL::ComPtr;
 
 inline constexpr uint32_t kMaxSrvDescriptors = 512;
-inline constexpr uint64_t kUploadHeapBytes = 4u * 1024u * 1024u; // 4 MB persistent ring (2 MB/frame)
+inline constexpr uint64_t kUploadHeapBytes = 16u * 1024u * 1024u; // 16 MB persistent ring (8 MB/frame)
 inline constexpr uint32_t kFrameCount = 2;
 inline constexpr uint64_t kWhiteTexKey = 0x00000000FFFFFFFFULL;
 inline constexpr uint64_t kPrivateTexKeyBase = 0x4000000000000000ULL;
@@ -58,6 +58,16 @@ struct CachedTex {
     int width = 0;
     int height = 0;
     DXGI_FORMAT format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    uint64_t lastUsedFrame = 0;
+};
+
+struct CachedMesh3D {
+    ComPtr<ID3D12Resource> vb;
+    ComPtr<ID3D12Resource> ib;
+    D3D12_VERTEX_BUFFER_VIEW vbView{};
+    D3D12_INDEX_BUFFER_VIEW ibView{};
+    uint32_t vertCount = 0;
+    uint32_t indexCount = 0;
     uint64_t lastUsedFrame = 0;
 };
 
@@ -115,6 +125,7 @@ public:
     std::unique_ptr<IGpuUiSurface> createUiSurface(void* nativeHwnd) override;
 
     void trimUnusedTextures() override;
+    bool ensureDogSdf3DPipeline();
     bool renderSceneToCanvasForTest(const GpuFrameScene& scene,
                                     Canvas2D& outCanvas,
                                     double* outGpuMs = nullptr) override;
@@ -153,9 +164,15 @@ public:
                                     const TextureSubRect& rect, ID3D12GraphicsCommandList* cmd);
     void releaseTexture(uint64_t key, bool gpuIsIdle = false);
 
+    bool createOrResizeDepthBuffer(int w, int h,
+                                   ComPtr<ID3D12Resource>& depthBuf,
+                                   ComPtr<ID3D12DescriptorHeap>& dsvHeap,
+                                   int& curW, int& curH);
+
     void transition(ID3D12GraphicsCommandList* cmd, ID3D12Resource* res,
                     D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after);
     void recordSceneDraws(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+                          const D3D12_CPU_DESCRIPTOR_HANDLE* dsv,
                           const GpuFrameScene& scene);
     void recordCanvasBlit(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
                           int viewW, int viewH, const CachedTex& tex, float globalAlpha);
@@ -165,7 +182,17 @@ public:
     uint32_t whiteTexSlot() const { return whiteTexSlot_; }
 
 private:
+    void trimUnusedTexturesInternal(bool clearActiveStaging);
+    void waitForGpuIdleInternal(bool clearActiveStaging);
     bool selectHardwareAdapter(ComPtr<IDXGIAdapter1>& outAdapter) const;
+    ComPtr<ID3DBlob> compileShader(const char* src, const char* target, UINT optFlag, const char* entry = "main") const;
+    bool createGraphicsPso(D3D12_SHADER_BYTECODE vs, D3D12_SHADER_BYTECODE ps,
+                           const D3D12_INPUT_ELEMENT_DESC* elems, UINT numElems,
+                           D3D12_CULL_MODE cullMode, bool depthEnable, bool frontCcw,
+                           ComPtr<ID3D12PipelineState>& out);
+    bool createGraphicsPso(ID3DBlob* vs, ID3DBlob* ps, const D3D12_INPUT_ELEMENT_DESC* elems, UINT numElems,
+                           D3D12_CULL_MODE cullMode, bool depthEnable, bool frontCcw,
+                           ComPtr<ID3D12PipelineState>& out);
     bool compilePipelines();
     uint32_t allocSrvSlot();
     void retireResource(ComPtr<ID3D12Resource> res, uint64_t fence);
@@ -174,6 +201,14 @@ private:
     UploadSlice allocTransientStaging(size_t bytes);
     CachedTex* uploadTextureRegion(CachedTex& tex, const uint8_t* src, size_t srcRowBytes,
                                    const TextureSubRect& rect, ID3D12GraphicsCommandList* cmd);
+    CachedMesh3D* ensureMesh3D(const GpuMesh3DSubmesh& sm, ID3D12GraphicsCommandList* cmd);
+    bool resolveMesh3DViews(const GpuMesh3DSubmesh& sm, ID3D12GraphicsCommandList* cmd,
+                            D3D12_VERTEX_BUFFER_VIEW& outVbv, D3D12_INDEX_BUFFER_VIEW& outIbv);
+    void drawMeshes2DPass(ID3D12GraphicsCommandList* cmd, float viewW, float viewH, float globalAlpha,
+                          const std::vector<GpuMesh2DCmd>& meshes, uint8_t layerPass);
+    void drawMeshes3DPass(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+                          const D3D12_CPU_DESCRIPTOR_HANDLE& dsv, float globalAlpha,
+                          const std::vector<GpuMesh3DCmd>& meshes);
 
     GpuDlls dlls_;
     ComPtr<IDXGIFactory4> factory_;
@@ -206,13 +241,20 @@ private:
     ComPtr<ID3D12PipelineState> psoParticle_;
     ComPtr<ID3D12PipelineState> psoVolumetric_;
     ComPtr<ID3D12PipelineState> psoUi_;
+    ComPtr<ID3D12PipelineState> psoMesh2D_;
+    ComPtr<ID3D12PipelineState> psoMesh3DOutline_;
+    ComPtr<ID3D12PipelineState> psoMesh3DToon_;
+    ComPtr<ID3D12PipelineState> psoMesh3DToonDoubleSided_;
+    ComPtr<ID3D12PipelineState> psoDogSdf3D_;
 
     std::unordered_map<uint64_t, CachedTex> textures_;
+    std::unordered_map<uint64_t, CachedMesh3D> meshes3D_;
     uint32_t whiteTexSlot_ = 0;
     uint64_t nextPrivateTexKey_ = kPrivateTexKeyBase + 1ULL;
     std::string adapterName_;
     bool available_ = false;
     bool deviceLost_ = false;
+    bool dogSdf3DCompileFailed_ = false;
 };
 
 } // namespace ac::gpu::d3d12_detail

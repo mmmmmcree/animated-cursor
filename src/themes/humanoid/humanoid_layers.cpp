@@ -362,7 +362,7 @@ bool loadWardrobePoseImage(std::string_view characterId,
             }
         }
     }
-    // Live2D variants (e.g. live2d_small/medium/whale/adult) seamlessly fall back to donor "hd" assets.
+    // Non-standard style packs seamlessly fall back to donor "hd" assets when a pose is omitted.
     if (styleSubdir != "hd" && styleSubdir != "pixel") {
         for (const auto& dir : dirs) {
             std::filesystem::path hdDir = dir / pathFromUtf8(item->assetSubpath) / "hd";

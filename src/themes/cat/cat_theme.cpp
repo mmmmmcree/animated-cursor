@@ -1,5 +1,7 @@
 #include "cat_theme.h"
 
+#include "core/wheel_motion.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -734,41 +736,50 @@ void CatTheme::update(const InputSnapshot& input, double dtRaw) {
 
     const int wy = input.effectiveWheelY();
     const int wx = input.effectiveWheelX();
-    if (wy != 0) {
-        scrollAccum_ += clampf(static_cast<float>(wy), -600.0f, 600.0f);
-        scrollDir_ = (wy >= 0) ? 1.0f : -1.0f;
-        scrollUntilMs_ = nowMs + 160.0;
-        idleQuietSec_ = 0.0f;
+    const bool wheelBlocked = (state_ == StateKind::SpinFall || paw_.active || stretchOn_);
+    if (wheelBlocked) {
+        scrollUntilMs_ = -1e9;
+        hScrollUntilMs_ = -1e9;
+        scrollAccum_ = 0.0f;
+        hScrollAccum_ = 0.0f;
+    } else {
+        const WheelDominantAxis axis = resolveWheelAxis(wy, wx);
+        if (axis == WheelDominantAxis::Vertical) {
+            const int flipDelta = somersaultDeltaFromWheelY(wy);
+            scrollAccum_ += clampf(static_cast<float>(flipDelta), -600.0f, 600.0f);
+            scrollDir_ = (flipDelta >= 0) ? 1.0f : -1.0f;
+            scrollUntilMs_ = nowMs + 160.0;
+            idleQuietSec_ = 0.0f;
+        } else if (axis == WheelDominantAxis::Horizontal) {
+            hScrollAccum_ += clampf(static_cast<float>(wx), -600.0f, 600.0f);
+            hScrollDir_ = (wx >= 0) ? 1.0f : -1.0f;
+            hScrollUntilMs_ = nowMs + 220.0;
+            idleQuietSec_ = 0.0f;
+        }
     }
     scrollRate_ += (std::abs(scrollAccum_) / dt - scrollRate_) * (1.0f - std::exp(-dt / 0.14f));
     scrollAccum_ = 0.0f;
-    bool rolling = (nowMs < scrollUntilMs_);
-
-    if (wx != 0) {
-        hScrollAccum_ += clampf(static_cast<float>(wx), -600.0f, 600.0f);
-        hScrollDir_ = (wx >= 0) ? 1.0f : -1.0f;
-        hScrollUntilMs_ = nowMs + 160.0;
-        idleQuietSec_ = 0.0f;
-    }
     hScrollRate_ += (std::abs(hScrollAccum_) / dt - hScrollRate_) * (1.0f - std::exp(-dt / 0.14f));
     hScrollAccum_ = 0.0f;
-    bool wheelSpinning = (nowMs < hScrollUntilMs_);
+    bool rolling = (!wheelBlocked && nowMs < scrollUntilMs_);
+    bool wheelSpinning = (!wheelBlocked && nowMs < hScrollUntilMs_);
 
-    const bool wantRoll = (wy != 0) || (rolling && !wheelSpinning);
-    const bool wantSpin = (wx != 0 && wy == 0) || (wheelSpinning && !wantRoll);
-    if (wantRoll && state_ != StateKind::Roll && state_ != StateKind::SpinFall && !paw_.active && !stretchOn_) {
+    const WheelDominantAxis curAxis = wheelBlocked ? WheelDominantAxis::None : resolveWheelAxis(wy, wx);
+    const bool wantRoll = (curAxis == WheelDominantAxis::Vertical) || (rolling && !wheelSpinning);
+    const bool wantSpin = (curAxis == WheelDominantAxis::Horizontal) || (wheelSpinning && !wantRoll);
+    if (wantRoll && state_ != StateKind::Roll) {
         hScrollUntilMs_ = -1e9;
         wheelSpinning = false;
         turnToActive_ = false;
         startState(StateKind::Roll, 0.15f);
         rollVel_ = 0.0f;
         rollSum_ = 0.0f;
-    } else if (wantSpin && state_ != StateKind::WheelSpin && state_ != StateKind::SpinFall && !paw_.active && !stretchOn_) {
+    } else if (wantSpin && state_ != StateKind::WheelSpin) {
         scrollUntilMs_ = -1e9;
         rolling = false;
         turnToActive_ = false;
         startState(StateKind::WheelSpin, 0.15f);
-        hSpinVel_ = 0.0f;
+        hSpinVel_ = hScrollDir_ * 1.55f;
         hSpinSum_ = 0.0f;
     }
 
@@ -871,7 +882,7 @@ void CatTheme::update(const InputSnapshot& input, double dtRaw) {
         quietBase_ = input.quietSeconds;
         idleQuietSec_ = 0.0f;
         const float targetRate = wheelSpinning
-            ? hScrollDir_ * lerpf(1.25f, 3.2f, smoothstep(250.0f, 4500.0f, hScrollRate_))
+            ? hScrollDir_ * lerpf(1.25f, 3.2f, smoothstep(80.0f, 2400.0f, hScrollRate_))
             : (hSpinVel_ >= 0.0f ? 1.0f : -1.0f) * std::max(std::abs(hSpinVel_), 2.8f);
         hSpinVel_ += (targetRate - hSpinVel_) * (1.0f - std::exp(-dt / 0.07f));
         const float prevTurn = std::floor(stateT_);

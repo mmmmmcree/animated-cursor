@@ -1,6 +1,9 @@
 #include "humanoid_theme.h"
 
+#include "themes/model3d/model3d_theme.h"
 #include "humanoid_cosplay.h"
+#include "humanoid_facial.h"
+#include "humanoid_mesh2d.h"
 #include "humanoid_props.h"
 #include "core/sdf_rig.h"
 #include "platform/platform.h"
@@ -8,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <functional>
 
 namespace ac {
 
@@ -41,61 +45,67 @@ void mixHash(uint64_t& h, uint64_t v) {
     h *= 1099511628211ULL;
 }
 
-float warpBodyVExact(float vIn, float bodyMode) {
-    constexpr float kSrcNeck = 0.54f;
-    constexpr float kSrcKnee = 0.81f;
-    const bool isMini = (bodyMode >= 1.5f);
-    const float dstNeck = isMini ? 0.69f : 0.63f;
-    const float dstKnee = isMini ? 0.89f : 0.86f;
-    const float sHead = vIn * (kSrcNeck / dstNeck);
-    const float sTorso = kSrcNeck + (vIn - dstNeck) * ((kSrcKnee - kSrcNeck) / (dstKnee - dstNeck));
-    const float sLeg = kSrcKnee + (vIn - dstKnee) * ((1.0f - kSrcKnee) / (1.0f - dstKnee));
-    const float b1 = smoothstep(dstNeck - 0.055f, dstNeck + 0.055f, vIn);
-    const float b2 = smoothstep(dstKnee - 0.045f, dstKnee + 0.045f, vIn);
-    return clampf(lerpf(lerpf(sHead, sTorso, b1), sLeg, b2), 0.0f, 0.9999f);
+void cacheFaceRigsForStylePack(HumanoidStylePack& pack, std::string_view charId) {
+    constexpr std::array<HumanoidPose, 4> kFacePoses = {
+        HumanoidPose::Idle, HumanoidPose::Action, HumanoidPose::HoldProp, HumanoidPose::Smug
+    };
+    for (HumanoidPose pose : kFacePoses) {
+        auto& clip = pack.poses[static_cast<size_t>(pose)];
+        for (auto& spr : clip.frames) {
+            if (!spr.valid()) continue;
+            const auto& base = spr.mips.levels[0];
+            spr.faceRig = detectHumanoidFaceRig(base.pbgra.data(), base.width, base.height,
+                                                spr.pivotX, spr.pivotY, charId);
+        }
+    }
 }
 
-Vec2 bodyWarpedLocalAnchor(float rootX, float rootY, const HumanoidMipSprite& spr,
-                           float ds, const BodyTypeParams& bt) {
-    const float srcW = static_cast<float>(std::max(1, spr.mips.levels[0].width));
-    const float srcH = static_cast<float>(std::max(1, spr.mips.levels[0].height));
-    const float dstLeft = -spr.pivotX * ds * bt.widthPad;
-    const float dstTop = -spr.pivotY * ds;
-    const float dstW = srcW * ds * bt.widthPad;
-    const float dstH = srcH * ds;
-    if (bt.modeFloat <= 0.5f) {
-        return {(rootX - spr.pivotX) * ds, (rootY - spr.pivotY) * ds};
-    }
+bool shouldDrawFacialOverlays(bool isPixel, const HumanoidMipSprite& spr,
+                              bool wheelActive, bool useSideView, HumanoidExpr expr) {
+    return !isPixel && spr.faceRig.valid && !wheelActive && !useSideView &&
+           expr != HumanoidExpr::Sleep;
+}
 
-    const float vSrc = clampf(rootY / srcH, 0.0f, 0.999f);
-    float lo = 0.0f, hi = 1.0f;
-    for (int i = 0; i < 10; ++i) {
-        const float mid = 0.5f * (lo + hi);
-        if (warpBodyVExact(mid, bt.modeFloat) < vSrc) lo = mid;
-        else hi = mid;
+FacialAnimState resolveEffectiveFacialState(const FacialAnimState& raw, HumanoidPose actualPose) {
+    FacialAnimState eff = raw;
+    if (actualPose != HumanoidPose::Idle) {
+        // Non-Idle poses (Action/Smug/HoldProp/Shock) already contain hand-drawn expression eyes.
+        eff.blushOnly = true;
     }
-    const float vDst = 0.5f * (lo + hi);
-    const bool isMini = (bt.modeFloat >= 1.5f);
-    const float dstNeck = isMini ? 0.69f : 0.63f;
-    const float dstKnee = isMini ? 0.89f : 0.86f;
-    const float headSx = isMini ? 1.26f : 1.16f;
-    const float torsoSx = isMini ? 0.95f : 1.00f;
-    const float legSx = isMini ? 0.92f : 0.96f;
-    const float cheekBoost = isMini ? 0.045f : 0.032f;
-    const float wNeck = smoothstep(dstNeck - 0.07f, dstNeck + 0.07f, vDst);
-    const float wKnee = smoothstep(dstKnee - 0.05f, dstKnee + 0.05f, vDst);
-    const float cheek = std::sin(clampf((vSrc - 0.34f) / 0.20f, 0.0f, 1.0f) * kPi) * cheekBoost;
-    const float rowBodySx = lerpf(lerpf(headSx + cheek, torsoSx, wNeck), legSx, wKnee);
-    const float uPivot = clampf(spr.pivotX / srcW, 0.25f, 0.75f);
-    const float uSrc = clampf(rootX / srcW, 0.0f, 1.0f);
-    const float uDst = uPivot + (uSrc - uPivot) * (rowBodySx / std::max(0.4f, bt.widthPad));
-    return {dstLeft + uDst * dstW, dstTop + vDst * dstH};
+    return eff;
+}
+
+void emitDeformedSubLayersGpu(std::vector<gpu::GpuMesh2DCmd>& outMeshes,
+                              const HumanoidMipSprite& spr,
+                              const Mat2D& mainXf,
+                              float ds,
+                              const BodyTypeParams& bt,
+                              const HumanoidAnimOutput& ao,
+                              bool& outTailOk, bool& outLeftWingOk,
+                              bool& outRightWingOk, bool& outBackHairOk) {
+    auto emitOne = [&](const HumanoidSubLayer& sub, const SpringChain2D& chain,
+                       bool isTail, bool isWing, float wingSign) -> bool {
+        if (!sub.valid() || sub.colorTexId == 0) return false;
+        gpu::GpuMesh2DCmd cmd{};
+        if (!buildDeformedSubLayerMesh(cmd, sub, spr, mainXf, ds, bt.widthPad, bt.modeFloat,
+                                       chain, isTail, isWing, wingSign, 1.0f, ao.desaturate)) {
+            return false;
+        }
+        outMeshes.push_back(std::move(cmd));
+        return true;
+    };
+    outTailOk = emitOne(spr.tailLayer, ao.tailChain, true, false, 1.0f);
+    outLeftWingOk = emitOne(spr.leftWingLayer, ao.wingChain, false, true, -1.0f);
+    outRightWingOk = emitOne(spr.rightWingLayer, ao.wingChain, false, true, 1.0f);
+    outBackHairOk = emitOne(spr.backHairLayer, ao.hairChain, false, false, 1.0f);
 }
 
 } // namespace
 
 HumanoidTheme::HumanoidTheme(HumanoidSpec spec)
     : spec_(std::move(spec)), chase_(spec_.chaseProfile) {}
+
+HumanoidTheme::~HumanoidTheme() = default;
 
 ThemeMetadata HumanoidTheme::metadata() const {
     ThemeMetadata m;
@@ -181,22 +191,54 @@ void HumanoidTheme::ensureVariantLoaded(int idx) const {
         return;
     }
 
+    if (vd.isModel3D) {
+        if ((!model3d_ || model3dVariantIdx_ != safeIdx) &&
+            model3dLoadAttemptedIdx_ != safeIdx && !vd.model3dRelPath.empty()) {
+            model3dLoadAttemptedIdx_ = safeIdx;
+            model3d_.reset();
+            model3dVariantIdx_ = -1;
+            std::filesystem::path found;
+            for (const auto& dir : platform::themeSearchDirs()) {
+                std::filesystem::path cand = dir / pathFromUtf8(spec_.assetSubpath) / pathFromUtf8(vd.model3dRelPath);
+                if (std::filesystem::exists(cand, ec) && std::filesystem::is_regular_file(cand, ec)) {
+                    found = cand;
+                    break;
+                }
+            }
+            if (!found.empty()) {
+                model3d_ = std::make_unique<Model3DTheme>(found, spec_.id + "_3d", vd.name, spec_.accentColor, true);
+                ThemeRuntimeOptions mOpts{};
+                mOpts.scale = scale_;
+                mOpts.chaseSpeed = chaseSpeed_;
+                mOpts.followMode = followMode_;
+                mOpts.offset = offset_;
+                mOpts.pngDecoder = pngDecoder_;
+                model3d_->initialize(mOpts);
+                model3d_->onMonitorChanged(monitorRect_, dpiScale_, cursorPos_);
+                model3d_->setExternalChaseOutput(chaseOut_);
+                model3dVariantIdx_ = safeIdx;
+            }
+        }
+        return;
+    }
+
     if (stylePacks_[safeIdx].anyLoaded() || !pngDecoder_ || vd.styleSubdir.empty()) return;
     const auto dirs = platform::themeSearchDirs();
     for (const auto& dir : dirs) {
         std::filesystem::path styleDir = dir / pathFromUtf8(spec_.assetSubpath) / vd.styleSubdir;
-        if (std::filesystem::is_directory(styleDir, ec)) {
-            if (loadHumanoidPngPack(styleDir, vd.isPixel, pngDecoder_, stylePacks_[safeIdx])) {
-                if (!cosplayOutfit_.empty() || !cosplayHeadwear_.empty() || !cosplayAppendage_.empty()) {
-                    applyCosplayToStylePack(spec_.id, vd.styleSubdir, vd.isPixel,
-                                            CosplaySelection{cosplayOutfit_, cosplayHeadwear_, cosplayAppendage_},
-                                            pngDecoder_, stylePacks_[safeIdx]);
-                } else if (!vd.isPixel) {
-                    buildArticulatedLayersForStylePack(spec_.id, false, stylePacks_[safeIdx]);
-                }
-                break;
-            }
+        if (!std::filesystem::is_directory(styleDir, ec)) continue;
+        if (!loadHumanoidPngPack(styleDir, vd.isPixel, pngDecoder_, stylePacks_[safeIdx])) continue;
+        if (!cosplayOutfit_.empty() || !cosplayHeadwear_.empty() || !cosplayAppendage_.empty()) {
+            applyCosplayToStylePack(spec_.id, vd.styleSubdir, vd.isPixel,
+                                    CosplaySelection{cosplayOutfit_, cosplayHeadwear_, cosplayAppendage_},
+                                    pngDecoder_, stylePacks_[safeIdx]);
+        } else if (!vd.isPixel) {
+            buildArticulatedLayersForStylePack(spec_.id, false, stylePacks_[safeIdx]);
         }
+        if (!vd.isPixel) {
+            cacheFaceRigsForStylePack(stylePacks_[safeIdx], spec_.id);
+        }
+        break;
     }
 }
 
@@ -210,6 +252,12 @@ void HumanoidTheme::unloadOtherVariants(int keepIdx) {
         !spec_.variants[keepIdx].isAniVariant) {
         clearAniClips();
     }
+    if (keepIdx >= 0 && keepIdx < static_cast<int>(spec_.variants.size()) &&
+        model3dVariantIdx_ != keepIdx && model3dLoadAttemptedIdx_ != keepIdx) {
+        model3d_.reset();
+        model3dVariantIdx_ = -1;
+        model3dLoadAttemptedIdx_ = -1;
+    }
 }
 
 int HumanoidTheme::loadedVariantCount() const {
@@ -218,6 +266,7 @@ int HumanoidTheme::loadedVariantCount() const {
         if (p.anyLoaded()) ++count;
     }
     if (aniLoaded_) ++count;
+    if (model3d_) ++count;
     return count;
 }
 
@@ -240,6 +289,9 @@ bool HumanoidTheme::initialize(const ThemeRuntimeOptions& opts) {
     lastDustTime_ = -10.0;
     stylePacks_.assign(spec_.variants.size(), HumanoidStylePack{});
     hasAniSpec_ = false;
+    model3d_.reset();
+    model3dVariantIdx_ = -1;
+    model3dLoadAttemptedIdx_ = -1;
     clearAniClips();
     ensureVariantLoaded(variantIndex_);
     animator_.reset();
@@ -259,12 +311,14 @@ void HumanoidTheme::setVariant(int index) {
 
 void HumanoidTheme::setScale(float scale) {
     scale_ = clampf(scale, 0.25f, 4.5f);
+    if (model3d_) model3d_->setScale(scale_);
     animator_.impulseSquash(2.0f);
     pixelsDirty_ = true;
 }
 
 void HumanoidTheme::setChaseSpeed(float speed) {
     chaseSpeed_ = clampf(speed, 0.40f, 2.50f);
+    if (model3d_) model3d_->setChaseSpeed(chaseSpeed_);
     pixelsDirty_ = true;
 }
 
@@ -286,7 +340,8 @@ void HumanoidTheme::setCosplay(const std::string& outfitId, const std::string& h
     cosplayAppendage_ = std::move(nextAppendage);
     if (!spec_.variants.empty() && stylePacks_.size() == spec_.variants.size()) {
         int safeIdx = std::clamp(variantIndex_, 0, static_cast<int>(spec_.variants.size()) - 1);
-        if (!spec_.variants[safeIdx].isAniVariant) {
+        if (!spec_.variants[safeIdx].isAniVariant && !spec_.variants[safeIdx].isSdf3D &&
+            !spec_.variants[safeIdx].isModel3D) {
             stylePacks_[safeIdx].clear();
             ensureVariantLoaded(safeIdx);
         }
@@ -316,12 +371,22 @@ void HumanoidTheme::onMonitorChanged(const RectI& area, float dpiScale, Vec2 cur
     cursorPos_ = cursorPos;
     if (isMonitorSwitch) {
         chase_.onMonitorSwitched(area, dpiScale_);
+        if (model3d_) {
+            model3d_->setScale(scale_);
+            model3d_->onMonitorChanged(area, dpiScale_, cursorPos_);
+        }
         pixelsDirty_ = true;
         return;
     }
     chase_.reset(cursorPos, area, scale_, dpiScale_, offset_);
     chaseOut_ = chase_.lastOutput();
     animator_.reset();
+    idleQuietSec_ = 0.0f;
+    petFocusActive_ = false;
+    if (model3d_) {
+        model3d_->setScale(scale_);
+        model3d_->onMonitorChanged(area, dpiScale_, cursorPos_);
+    }
     initializedPos_ = true;
     pixelsDirty_ = true;
 }
@@ -386,7 +451,21 @@ uint64_t HumanoidTheme::computeRenderSignature(const HumanoidAnimOutput& ao, flo
     mixHash(h, static_cast<uint64_t>(std::lround(ao.tailWagRad * 180.0f)));
     mixHash(h, static_cast<uint64_t>(std::lround(ao.wingFlapRad * 180.0f)));
     mixHash(h, static_cast<uint64_t>(std::lround(ao.hairBreezePhase * 12.0f)));
+    mixHash(h, static_cast<uint64_t>(ao.facial.lidMode));
+    mixHash(h, static_cast<uint64_t>(std::lround(ao.facial.blinkClose * 64.0f)));
+    mixHash(h, static_cast<uint64_t>(std::lround(ao.facial.eyeLookX * 48.0f)));
+    mixHash(h, static_cast<uint64_t>(std::lround(ao.facial.eyeLookY * 48.0f)));
+    mixHash(h, static_cast<uint64_t>(std::lround(ao.facial.blushAlpha * 32.0f)));
+    for (int i = 0; i < 4; ++i) {
+        mixHash(h, static_cast<uint64_t>(std::lround(ao.hairChain.theta[i] * 180.0f)));
+        mixHash(h, static_cast<uint64_t>(std::lround(ao.tailChain.theta[i] * 180.0f)));
+        mixHash(h, static_cast<uint64_t>(std::lround(ao.wingChain.theta[i] * 180.0f)));
+    }
+    mixHash(h, static_cast<uint64_t>(std::hash<std::string>{}(cosplayOutfit_)));
+    mixHash(h, static_cast<uint64_t>(std::hash<std::string>{}(cosplayHeadwear_)));
     mixHash(h, static_cast<uint64_t>(std::hash<std::string>{}(cosplayAppendage_)));
+    mixHash(h, static_cast<uint64_t>(std::lround(scale_ * 100.0f)));
+    mixHash(h, static_cast<uint64_t>(stripCornerBadge_ ? 1 : 0));
     mixHash(h, static_cast<uint64_t>(std::lround((airLift + ao.breathOffset) * 16.0f)));
     mixHash(h, static_cast<uint64_t>(static_cast<int>(bodyType_)));
     mixHash(h, static_cast<uint64_t>(wheelFlip_.isActive() ? 1 : 0));
@@ -417,26 +496,48 @@ void HumanoidTheme::update(const InputSnapshot& input, double dtRaw) {
 
     if (!initializedPos_) onMonitorChanged(monitorRect_, dpiScale_, cursorPos_);
 
+    const int safeVarIdx = std::clamp(variantIndex_, 0, std::max(0, static_cast<int>(spec_.variants.size()) - 1));
+    const bool isModel3DVar = (!spec_.variants.empty() && spec_.variants[safeVarIdx].isModel3D);
+    if (isModel3DVar) ensureVariantLoaded(safeVarIdx);
+
     bool moved = (input.speed > 55.0f * dpiScale_ || length2(input.delta) > 4.5f * dpiScale_);
-    bool sleepingLocked = (expr_ == HumanoidExpr::Sleep && !moved && !input.dragging &&
+    const bool isWaitCursor = (input.semanticCursor == CursorSemantic::Wait);
+    const bool isBusyCursor = (input.semanticCursor == CursorSemantic::AppStarting);
+    if (moved || input.dragging || input.leftClicked || input.rightClicked || input.middleClicked ||
+        input.effectiveWheelY() != 0 || input.effectiveWheelX() != 0 || input.shakeTriggered) {
+        idleQuietSec_ = 0.0f;
+        if (!input.leftClicked && !input.rightClicked) petFocusActive_ = false;
+    } else if (chaseOut_.atHome && animTime_ >= excitedUntil_ && animTime_ >= smugUntil_ &&
+               animTime_ >= shockUntil_ && animTime_ >= petUntil_) {
+        idleQuietSec_ += dt;
+    }
+
+    const bool wasAsleep = isModel3DVar ? (model3d_ && model3d_->isSleeping()) : (expr_ == HumanoidExpr::Sleep);
+    // Wait/AppStarting never wakes a sleeping companion.
+    bool sleepingLocked = (wasAsleep && !moved && !input.dragging &&
                            animTime_ >= excitedUntil_ && animTime_ >= smugUntil_ &&
                            animTime_ >= shockUntil_ && animTime_ >= petUntil_);
     bool shockLocked = (animTime_ < shockUntil_);
+    bool modelLocked = isModel3DVar && model3d_ && model3d_->isSleeping() && !moved && !input.dragging;
 
     ChaseInput cin{};
     cin.cursorPos = cursorPos_;
     cin.cursorDelta = input.delta;
     cin.cursorSpeed = input.speed;
-    cin.quietSeconds = input.quietSeconds;
+    cin.quietSeconds = idleQuietSec_;
     cin.monitorRect = monitorRect_;
     cin.scale = scale_;
     cin.dpiScale = dpiScale_;
     cin.speedScale = chaseSpeed_;
     cin.userOffset = offset_;
-    cin.movementLocked = (sleepingLocked || shockLocked);
+    cin.movementLocked = (sleepingLocked || shockLocked || modelLocked);
     cin.dragging = input.dragging;
     cin.directFollow = (followMode_ == FollowMode::Direct);
     cin.allowPounce = (!shockLocked && expr_ != HumanoidExpr::Petrified);
+    if (petFocusActive_ && animTime_ < petUntil_ && !input.dragging) {
+        cin.hasOverrideTarget = true;
+        cin.overrideTarget = petFocusScreen_;
+    }
     chaseOut_ = chase_.step(cin, dt);
 
     // Subtle tactile ground-contact dust puffs (launch, land, skid, fast sprint footplants).
@@ -488,6 +589,8 @@ void HumanoidTheme::update(const InputSnapshot& input, double dtRaw) {
         } else if (gr.kind == GestureKind::SoftPet && animTime_ >= gestureCooldown_) {
             petUntil_ = animTime_ + 1.9;
             gestureCooldown_ = animTime_ + 2.0;
+            petFocusScreen_ = chaseOut_.position;
+            petFocusActive_ = true;
             animator_.impulseSquash(3.2f);
             animator_.notifyPoseEvent();
         }
@@ -497,10 +600,9 @@ void HumanoidTheme::update(const InputSnapshot& input, double dtRaw) {
         animator_.impulseSquash(-4.5f);
         animator_.notifyPoseEvent();
     }
-    const int wy = input.effectiveWheelY();
-    const int wx = input.effectiveWheelX();
-    if (wy != 0) {
-        wheelFlip_.trigger(wy, 0.56f);
+    const WheelDominantAxis wheelAxis = resolveWheelAxis(input.effectiveWheelY(), input.effectiveWheelX());
+    if (wheelAxis == WheelDominantAxis::Vertical) {
+        wheelFlip_.trigger(somersaultDeltaFromWheelY(input.effectiveWheelY()), 0.56f);
         excitedUntil_ = std::max(excitedUntil_, animTime_ + 0.72);
         animator_.impulseSquash(4.0f);
         animator_.notifyPoseEvent();
@@ -508,9 +610,8 @@ void HumanoidTheme::update(const InputSnapshot& input, double dtRaw) {
             particles_.spawnMiniPeanut({-22.0f * scale_, -56.0f * scale_}, {-44.0f * scale_, -98.0f * scale_}, 7.2f * scale_);
             particles_.spawnMiniPeanut({22.0f * scale_, -56.0f * scale_}, {46.0f * scale_, -90.0f * scale_}, 6.6f * scale_);
         }
-    }
-    if (wx != 0) {
-        wheelTwirl_.trigger(wx, 0.50f);
+    } else if (wheelAxis == WheelDominantAxis::Horizontal) {
+        wheelTwirl_.trigger(input.effectiveWheelX(), 0.50f);
         excitedUntil_ = std::max(excitedUntil_, animTime_ + 0.68);
         animator_.impulseSquash(2.8f);
         animator_.notifyPoseEvent();
@@ -552,15 +653,25 @@ void HumanoidTheme::update(const InputSnapshot& input, double dtRaw) {
     else if (animTime_ < petUntil_) expr_ = HumanoidExpr::HappyPet;
     else if (animTime_ < excitedUntil_) expr_ = HumanoidExpr::Excited;
     else if (animTime_ < smugUntil_) expr_ = HumanoidExpr::Smug;
-    else if (chaseOut_.atHome && input.quietSeconds >= 6.0) expr_ = HumanoidExpr::Sleep;
-    else if (spec_.hasAnyaFx && chaseOut_.atHome && input.quietSeconds >= 4.4) expr_ = HumanoidExpr::Drowsy;
-    else if (spec_.hasAnyaFx && input.semanticCursor == CursorSemantic::Wait) expr_ = HumanoidExpr::Petrified;
+    else if (wasAsleep && !moved && !input.dragging) expr_ = HumanoidExpr::Sleep;
+    else if (chaseOut_.atHome && idleQuietSec_ >= 6.0f) expr_ = HumanoidExpr::Sleep;
+    else if (spec_.hasAnyaFx && chaseOut_.atHome && idleQuietSec_ >= 4.4f) expr_ = HumanoidExpr::Drowsy;
+    else if (spec_.hasAnyaFx && isWaitCursor) expr_ = HumanoidExpr::Petrified;
     else if (input.semanticCursor == CursorSemantic::No) expr_ = HumanoidExpr::Shock;
     else if (input.semanticCursor == CursorSemantic::Hand) expr_ = HumanoidExpr::Excited;
     else if (spec_.hasAnyaFx && input.semanticCursor == CursorSemantic::IBeam) expr_ = HumanoidExpr::Peek;
-    else if (spec_.hasAnyaFx && input.semanticCursor == CursorSemantic::AppStarting && input.quietSeconds < 2.0) expr_ = HumanoidExpr::Smug;
+    else if (spec_.hasAnyaFx && isBusyCursor && idleQuietSec_ < 2.0f) expr_ = HumanoidExpr::Smug;
     else if (spec_.hasAnyaFx && input.semanticCursor == CursorSemantic::Cross) expr_ = HumanoidExpr::HoldProp;
     else expr_ = HumanoidExpr::Normal;
+
+    if (isModel3DVar && model3d_) {
+        model3d_->setScale(scale_);
+        model3d_->setChaseSpeed(chaseSpeed_);
+        model3d_->setFollowMode(followMode_);
+        model3d_->setOffset(offset_);
+        model3d_->setExternalChaseOutput(chaseOut_);
+        model3d_->update(input, dt);
+    }
 
     if (expr_ != prevExpr) animator_.impulseSquash(-2.4f);
 
@@ -625,7 +736,7 @@ void HumanoidTheme::update(const InputSnapshot& input, double dtRaw) {
     float subY = (idealTop - std::floor(idealTop)) / dpiScale_;
     float airLift = (chaseOut_.state == ChaseState::PounceAir) ? chaseOut_.airHeight : ao.hopLift;
     uint64_t sig = computeRenderSignature(ao, airLift + ao.flipHopDip, subX, subY);
-    if (sig != lastRenderSig_ || vd.isAniVariant) {
+    if (sig != lastRenderSig_ || vd.isAniVariant || isModel3DVar) {
         pixelsDirty_ = true;
         lastRenderSig_ = sig;
     } else {
@@ -634,6 +745,10 @@ void HumanoidTheme::update(const InputSnapshot& input, double dtRaw) {
 }
 
 double HumanoidTheme::recommendedHz(int maxFps) const {
+    const int safeVar = std::clamp(variantIndex_, 0, std::max(0, static_cast<int>(spec_.variants.size()) - 1));
+    if (!spec_.variants.empty() && spec_.variants[safeVar].isModel3D && model3d_) {
+        return model3d_->recommendedHz(maxFps);
+    }
     if (propActive_ || particles_.hasAlive() || wheelFlip_.isActive() || wheelTwirl_.isActive() || !animator_.isSettled()) {
         return static_cast<double>(maxFps);
     }
@@ -644,6 +759,10 @@ double HumanoidTheme::recommendedHz(int maxFps) const {
 }
 
 LayerRequest HumanoidTheme::characterLayerRequest() const {
+    const int safeVar = std::clamp(variantIndex_, 0, std::max(0, static_cast<int>(spec_.variants.size()) - 1));
+    if (!spec_.variants.empty() && spec_.variants[safeVar].isModel3D && model3d_) {
+        return model3d_->characterLayerRequest();
+    }
     LayerRequest req{};
     req.visible = initializedPos_;
     computeTightSize(req.width, req.height);
@@ -817,6 +936,7 @@ size_t HumanoidTheme::collectLayeredDraws(const HumanoidMipSprite& spr, float ta
     size_t drawCount = 0;
     const BodyTypeParams bt = bodyTypeParams(bodyType_);
     const float ds = targetH / std::max(1.0f, spr.contentH);
+    const float srcW = static_cast<float>(std::max(1, spr.mips.levels[0].width));
     const float srcH = static_cast<float>(std::max(1, spr.mips.levels[0].height));
 
     auto makeMainWarps = [&](LayeredSpriteDraw& d) {
@@ -848,7 +968,8 @@ size_t HumanoidTheme::collectLayeredDraws(const HumanoidMipSprite& spr, float ta
         d.offsetX = sub.offsetX;
         d.offsetY = sub.offsetY;
         d.contentH = spr.contentH;
-        const Vec2 anc = bodyWarpedLocalAnchor(sub.rootX, sub.rootY, spr, ds, bt);
+        const Vec2 anc = bodyWarpedLocalPoint(sub.rootX, sub.rootY, srcW, srcH,
+                                              spr.pivotX, spr.pivotY, ds, bt.widthPad, bt.modeFloat);
         d.localAnchorX = anc.x;
         d.localAnchorY = anc.y;
         d.rotateRad = rot;
@@ -1031,6 +1152,14 @@ void HumanoidTheme::renderHumanoid(Canvas2D& canvas, Vec2 pivot, HumanoidExpr ex
     const int safeVar = std::clamp(variant, 0, static_cast<int>(spec_.variants.size()) - 1);
     ensureVariantLoaded(safeVar);
     const auto& vd = spec_.variants[safeVar];
+    if (vd.isModel3D && model3d_) {
+        model3d_->renderCharacter(canvas, dpiScale);
+        canvas.pushTransform();
+        canvas.concatTransform(Mat2D::translate(pivot.x, pivot.y));
+        particles_.render(canvas);
+        canvas.popTransform();
+        return;
+    }
     if (vd.isAniVariant && hasAniSpec_) {
         renderAniVariant(canvas, pivot, safeVar, dpiScale);
         return;
@@ -1122,6 +1251,15 @@ void HumanoidTheme::renderHumanoid(Canvas2D& canvas, Vec2 pivot, HumanoidExpr ex
         for (size_t di = 0; di < drawCount; ++di) {
             drawSpriteLayerAt(canvas, draws[di], plan.drawH, isPixel, 1.0f, ao.desaturate, vol, dpiScale);
         }
+        if (shouldDrawFacialOverlays(isPixel, *plan.spr, ws.anyActive, ao.useSideView, expr)) {
+            const auto& baseLvl = plan.spr->mips.levels[0];
+            const float ds = plan.drawH / std::max(1.0f, plan.spr->contentH);
+            const FacialAnimState effFace = resolveEffectiveFacialState(ao.facial, actualCur);
+            drawFacialOverlaysCpu(canvas, plan.spr->faceRig, effFace, canvas.transform(),
+                                  plan.spr->pivotX, plan.spr->pivotY, ds,
+                                  bt.widthPad, bt.modeFloat, 1.0f,
+                                  static_cast<float>(baseLvl.width), static_cast<float>(baseLvl.height));
+        }
     }
 
     canvas.popTransform();
@@ -1170,7 +1308,11 @@ bool HumanoidTheme::buildGpuScene(gpu::GpuFrameScene& outScene, float dpiScale) 
     if (!initializedPos_ || spec_.variants.empty()) return false;
     const int safeVar = std::clamp(variantIndex_, 0, static_cast<int>(spec_.variants.size()) - 1);
     const auto& vd = spec_.variants[safeVar];
-    if (vd.isAniVariant) return false;
+    if (vd.isModel3D) {
+        ensureVariantLoaded(safeVar);
+        return model3d_ ? model3d_->buildGpuScene(outScene, dpiScale) : false;
+    }
+    if (vd.isAniVariant || vd.isSdf3D) return false;
     // Complex vector overlays (Sleep Zzz/bubble, HappyPet hearts, WAKU bubble) use CPU Canvas2D fallback.
     if (expr_ == HumanoidExpr::Sleep || expr_ == HumanoidExpr::HappyPet ||
         (spec_.hasAnyaFx && wakuBubbleAmount_ > 0.05f)) {
@@ -1268,8 +1410,20 @@ bool HumanoidTheme::buildGpuScene(gpu::GpuFrameScene& outScene, float dpiScale) 
     const size_t drawCount = collectLayeredDraws(*drawSpr, drawH, isPixel, ao, ws, draws);
     const float ds = drawH / drawSpr->contentH;
 
+    bool tailDeformed = false, leftWingDeformed = false, rightWingDeformed = false, backHairDeformed = false;
+    if (!isPixel && drawSpr->hasComponentLayers) {
+        emitDeformedSubLayersGpu(outScene.meshes2D, *drawSpr, xf, ds, bt, ao,
+                                 tailDeformed, leftWingDeformed, rightWingDeformed, backHairDeformed);
+    }
+
     for (size_t di = 0; di < drawCount; ++di) {
         const auto& d = draws[di];
+        if ((tailDeformed && d.mips == &drawSpr->tailLayer.mips) ||
+            (leftWingDeformed && d.mips == &drawSpr->leftWingLayer.mips) ||
+            (rightWingDeformed && d.mips == &drawSpr->rightWingLayer.mips) ||
+            (backHairDeformed && d.mips == &drawSpr->backHairLayer.mips)) {
+            continue;
+        }
         if (!d.mips || !d.mips->valid() || !d.surface || d.colorTexId == 0 || d.surfaceTexId == 0) continue;
         Mat2D layerXf = xf;
         const bool hasPivotXf = (std::abs(d.rotateRad) > 1e-5f ||
@@ -1327,6 +1481,15 @@ bool HumanoidTheme::buildGpuScene(gpu::GpuFrameScene& outScene, float dpiScale) 
             sc.rowWarps = d.rowWarps;
         }
         outScene.sprites.push_back(sc);
+    }
+
+    if (shouldDrawFacialOverlays(isPixel, *drawSpr, ws.anyActive, ao.useSideView, expr_)) {
+        const auto& mainLvl = drawSpr->mips.levels[0];
+        const FacialAnimState effFace = resolveEffectiveFacialState(ao.facial, actualCur);
+        emitFacialOverlaysGpu(outScene.meshes2D, drawSpr->faceRig, effFace, xf,
+                              drawSpr->pivotX, drawSpr->pivotY, ds,
+                              bt.widthPad, bt.modeFloat, 1.0f,
+                              static_cast<float>(mainLvl.width), static_cast<float>(mainLvl.height));
     }
 
     // Export active particles as lightweight GPU quads (dust puffs, sparkles, click rings).
@@ -1444,6 +1607,21 @@ void HumanoidTheme::renderStateSample(Canvas2D& canvas, HumanoidExpr expr, int v
     }
     ao.depthScale = 1.0f;
     ao.desaturate = (spec_.hasAnyaFx && expr == HumanoidExpr::Petrified) ? 0.90f : 0.0f;
+    if (expr == HumanoidExpr::HappyPet || expr == HumanoidExpr::Excited) {
+        ao.facial.lidMode = FacialLidMode::HappyArc;
+        ao.facial.blinkClose = 1.0f;
+        ao.facial.blushAlpha = (expr == HumanoidExpr::HappyPet) ? 0.80f : 0.52f;
+    } else if (expr == HumanoidExpr::Drowsy) {
+        ao.facial.lidMode = FacialLidMode::Drowsy;
+        ao.facial.blinkClose = 0.52f;
+    } else if (expr == HumanoidExpr::Sleep) {
+        ao.facial.lidMode = FacialLidMode::ClosedSleep;
+        ao.facial.blinkClose = 1.0f;
+    } else if (expr == HumanoidExpr::Shock || expr == HumanoidExpr::Petrified) {
+        ao.facial.lidMode = FacialLidMode::WideShock;
+    } else if (expr == HumanoidExpr::Smug) {
+        ao.facial.blushAlpha = 0.36f;
+    }
     int rCount = runFrameCount(safeVar);
     if (rCount >= 2) {
         float normC = std::fmod(stridePhase / kTau, 1.0f);

@@ -1,5 +1,7 @@
 #include "toothless_theme.h"
 
+#include "core/wheel_motion.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -9,7 +11,7 @@ namespace {
 
 constexpr float kDegT = kPi / 180.0f;
 constexpr float kHeadScaleT = 0.80f;
-constexpr Vec3 kDragonSkullR{28.5f, 17.6f, 23.0f};
+constexpr Vec3 kDragonSkullR{27.6f, 19.2f, 22.6f};
 constexpr int kTailSegsT = 14;
 constexpr float kTailLenT = 62.0f;
 constexpr float kTailR0T = 4.8f;
@@ -18,18 +20,18 @@ constexpr float kReachT = 46.0f;
 constexpr float kOutlineIsoT = 3.0f;
 
 struct DragonEarSlice {
-    float x, y, z, hw, hh, th, a, b;
+    float x, y, z, hw, hh, th;
 };
 
 DragonEarSlice evalDragonEar(float side, float pitch, float splay, float yNorm) {
-    // Authentic chibi Night Fury paddle/teardrop ear-flaps: wider, sleeker, swept back & outward
+    // Authentic chibi Night Fury paddle/teardrop ear-flaps: fuller, swept out & back so silhouette reads clearly
     float prof = std::sin(clampf(yNorm, 0.0f, 1.0f) * kPi * 0.88f + 0.12f);
-    float w = lerpf(4.6f, 9.8f, prof);
+    float w = lerpf(4.4f, 9.6f, prof);
     float th = lerpf(3.2f, 6.2f, yNorm);
-    float len = 25.0f;
-    float baseX = 11.5f + (1.0f - yNorm) * 11.5f;
-    float baseY = 10.5f + (1.0f - yNorm) * len * 0.42f;
-    float baseZ = -4.5f - (1.0f - yNorm) * len * 0.86f;
+    float len = 28.0f;
+    float baseX = 11.5f + (1.0f - yNorm) * 14.5f;
+    float baseY = 11.2f + (1.0f - yNorm) * len * 0.54f;
+    float baseZ = -3.8f - (1.0f - yNorm) * len * 0.78f;
 
     float a = -pitch * (1.0f - yNorm);
     float b = -splay * (1.0f - yNorm);
@@ -38,14 +40,282 @@ DragonEarSlice evalDragonEar(float side, float pitch, float splay, float yNorm) 
     float y1 = ry * ca - rz * sa, z1 = ry * sa + rz * ca;
     float cb = std::cos(b), sb = std::sin(b);
     float x2 = rx * cb - y1 * sb, y2 = rx * sb + y1 * cb;
-    return {side * (11.5f + x2), 10.5f + y2, -4.5f + z1, w * 0.68f, 3.6f, th * 0.65f, a, side * b};
+    return {side * (11.5f + x2), 10.5f + y2, -4.5f + z1, w * 0.68f, 3.6f, th * 0.65f};
 }
 
 inline float dragonTailR(float idx) {
     return lerpf(kTailR0T, kTailR1T, std::pow(idx / static_cast<float>(kTailSegsT), 0.92f));
 }
 
+inline std::pair<float, float> quinticBlendWeights(float dur, float t) {
+    float u = std::min(1.0f, t / std::max(1e-4f, dur));
+    float u3 = u * u * u;
+    float u4 = u3 * u;
+    float u5 = u4 * u;
+    return {1.0f - 10.0f * u3 + 15.0f * u4 - 6.0f * u5,
+            (u - 6.0f * u3 + 8.0f * u4 - 3.0f * u5) * dur};
+}
+
+struct DragonFacePalette {
+    ColorF irisOuter;
+    ColorF irisInner;
+    ColorF eyeliner;
+    ColorF pupil;
+    ColorF lid;
+    ColorF happyArc;
+    ColorF nostril;
+    ColorF mouthLine;
+    float eyelinerWidth = 0.90f;
+    float nostrilAlpha = 0.45f;
+    float mouthAlpha = 0.55f;
+};
+
+struct AlmondPathSpec {
+    float rx = 0.0f;
+    float ry = 0.0f;
+    float oy = 0.0f;
+    float slant = 0.0f;
+    bool fierceLid = false;
+};
+
+struct DragonEyeParams {
+    float side = 1.0f;
+    float vis = 1.0f;
+    float eyeOpen = 1.0f;
+    float eyeHappy = 0.0f;
+    float eyeDizzy = 0.0f;
+    float pupilSlit = 0.0f;
+    float fxPhase = 0.0f;
+    bool fierce = false;
+    float effectiveScale = 1.0f;
+};
+
+DragonFacePalette dragonFacePalette(bool lightFury) {
+    if (lightFury) {
+        return {
+            ColorF::fromHex(0x1D74D0), // irisOuter
+            ColorF::fromHex(0x74E0FF), // irisInner
+            ColorF::fromHex(0x455D85), // eyeliner
+            ColorF::fromHex(0x06070B), // pupil
+            ColorF::fromHex(0x6E86AE), // lid
+            ColorF::fromHex(0x455D85), // happyArc
+            ColorF::fromHex(0x8FA4C6), // nostril
+            ColorF::fromHex(0x7A93BA), // mouthLine
+            1.15f, 0.55f, 0.65f
+        };
+    }
+    return {
+        ColorF::fromHex(0x157F35), // irisOuter
+        ColorF::fromHex(0x6EF04A), // irisInner
+        ColorF::fromHex(0x07080D), // eyeliner
+        ColorF::fromHex(0x06070B), // pupil
+        ColorF::fromHex(0x3D4963), // lid
+        ColorF::fromHex(0x6EF04A), // happyArc
+        ColorF::fromHex(0x364056), // nostril
+        ColorF::fromHex(0x3B465E), // mouthLine
+        0.90f, 0.45f, 0.55f
+    };
+}
+
+inline void appendDecalPt(Path2D& path, const SkullDecalPt& pt, int& validCount) {
+    if (!pt.ok) return;
+    if (validCount++ == 0) path.moveTo({pt.u, pt.v});
+    else path.lineTo({pt.u, pt.v});
+}
+
+void drawDragonEyeArc(Canvas2D& canvas, const SkullDecalProjector& proj, ColorF color,
+                      float baseY, float ampY, float strokeW, float effectiveScale) {
+    std::vector<SkullDecalPt> pts;
+    pts.reserve(13);
+    for (int i = 0; i <= 12; ++i) {
+        float u = static_cast<float>(i) / 12.0f;
+        pts.push_back(proj.map(lerpf(-6.4f, 6.4f, u), baseY + std::sin(kPi * u) * ampY));
+    }
+    drawDecalCurve(canvas, pts, false, strokeW, 0.85f / std::max(0.4f, effectiveScale), color);
+}
+
+Path2D buildDragonAlmondPath(const SkullDecalProjector& proj, float side, const AlmondPathSpec& spec) {
+    Path2D p;
+    int valid = 0;
+    constexpr int kPts = 28;
+    for (int i = 0; i < kPts; ++i) {
+        float a = static_cast<float>(i) / static_cast<float>(kPts) * kTau;
+        float cx = std::cos(a) * spec.rx;
+        float sa = std::sin(a);
+        float sy = sa * spec.ry * (0.94f + 0.06f * sa);
+        // Subtle fierce lid flatten on the inner-upper edge when pouncing/charging plasma
+        if (spec.fierceLid && sa > 0.15f) {
+            float innerT = clampf((-cx * side) / std::max(1e-3f, spec.rx), 0.0f, 1.0f);
+            sy *= (1.0f - 0.24f * innerT * sa);
+        }
+        float skew = cx * spec.slant * side;
+        appendDecalPt(p, proj.map(cx, spec.oy + sy + skew), valid);
+    }
+    if (valid >= 4) p.closePath();
+    return p;
+}
+
+void drawDragonEye(Canvas2D& canvas, const SkullDecalProjector& proj, const DragonFacePalette& pal,
+                   const DragonEyeParams& ep) {
+    if (ep.eyeDizzy > 0.5f) {
+        std::vector<SkullDecalPt> sp;
+        sp.reserve(33);
+        for (int i = 0; i <= 32; ++i) {
+            float u = static_cast<float>(i) / 32.0f;
+            float a = u * kTau * 2.1f + ep.fxPhase * kTau * 2.0f * ep.side;
+            float r = 6.8f * (0.08f + 0.92f * u);
+            sp.push_back(proj.map(std::cos(a) * r * ep.side, std::sin(a) * r));
+        }
+        drawDecalCurve(canvas, sp, false, 1.85f, 0.85f / std::max(0.4f, ep.effectiveScale),
+                       pal.irisInner.withAlpha(ep.vis));
+        return;
+    }
+
+    if (ep.eyeHappy > 0.35f) {
+        drawDragonEyeArc(canvas, proj, pal.happyArc.withAlpha(ep.vis), -1.2f, 3.6f, 2.1f, ep.effectiveScale);
+        return;
+    }
+
+    if (ep.eyeOpen < 0.35f) {
+        drawDragonEyeArc(canvas, proj, pal.lid.withAlpha(ep.vis), 0.8f, -2.1f, 1.85f, ep.effectiveScale);
+        return;
+    }
+
+    constexpr float kEyeRx = 8.4f;
+    constexpr float kEyeRy = 6.1f;
+    const float openFactor = lerpf(0.68f, 1.0f, smoothstep(0.35f, 1.0f, clampf(ep.eyeOpen, 0.35f, 1.15f)));
+    const float wideBoost = (ep.eyeOpen > 1.0f) ? clampf(1.0f + (ep.eyeOpen - 1.0f) * 0.42f, 1.0f, 1.05f) : 1.0f;
+    const float effRy = kEyeRy * openFactor * wideBoost;
+    const float slant = ep.fierce ? 0.13f : 0.07f;
+
+    Path2D iris = buildDragonAlmondPath(proj, ep.side, {kEyeRx, effRy, 0.0f, slant, ep.fierce});
+    Path2D irisInner = buildDragonAlmondPath(proj, ep.side, {kEyeRx * 0.86f, effRy * 0.78f, -0.50f, slant * 0.8f, false});
+
+    const float slit = clampf(ep.pupilSlit, 0.0f, 1.0f);
+    const float prx = lerpf(5.45f, 1.85f, slit);
+    const float pry = lerpf(std::min(effRy * 0.82f, 4.95f), effRy * 0.86f, slit);
+    Path2D pupil = buildDragonAlmondPath(proj, ep.side, {prx, pry, 0.18f, 0.0f, false});
+
+    if (!iris.empty()) {
+        canvas.fillPath(iris, pal.irisOuter.withAlpha(ep.vis));
+        canvas.strokePath(iris, pal.eyelinerWidth, pal.eyeliner.withAlpha(ep.vis * 0.88f), true, true);
+    }
+    if (!irisInner.empty()) canvas.fillPath(irisInner, pal.irisInner.withAlpha(ep.vis));
+    if (!pupil.empty()) canvas.fillPath(pupil, pal.pupil.withAlpha(ep.vis));
+
+    // Coherent un-mirrored top-left key catchlight + subtle lower-right glint (same light on both eyes)
+    SkullDecalPt sp1 = proj.map(-2.0f, effRy * 0.30f);
+    SkullDecalPt sp2 = proj.map(2.1f, -effRy * 0.28f);
+    if (sp1.ok) canvas.fillCircle({sp1.u, sp1.v}, 1.80f, ColorF{1, 1, 1, ep.vis * 0.96f});
+    if (sp2.ok) canvas.fillCircle({sp2.u, sp2.v}, 0.72f, ColorF{1, 1, 1, ep.vis * 0.82f});
+}
+
+void drawDragonMouth(Canvas2D& canvas, const SkullDecalProjector& proj, const DragonFacePalette& pal,
+                     float mVis, float mouthOpen, float plasmaGlow, float effectiveScale) {
+    if (plasmaGlow > 0.15f) {
+        Path2D glow, core;
+        int gValid = 0, cValid = 0;
+        for (int i = 0; i < 20; ++i) {
+            float a = static_cast<float>(i) / 20.0f * kTau;
+            appendDecalPt(glow, proj.map(std::cos(a) * 7.8f, 0.8f + std::sin(a) * 4.0f), gValid);
+            appendDecalPt(core, proj.map(std::cos(a) * 4.4f, 0.8f + std::sin(a) * 2.2f), cValid);
+        }
+        if (gValid >= 4) { glow.closePath(); canvas.fillPath(glow, ColorF::fromHex(0x8E52FF, mVis * 0.95f)); }
+        if (cValid >= 4) { core.closePath(); canvas.fillPath(core, ColorF::fromHex(0xE6FBFF, mVis)); }
+        for (float side : {1.0f, -1.0f}) {
+            SkullDecalPt f0 = proj.map(side * 4.4f, 3.2f);
+            SkullDecalPt f1 = proj.map(side * 3.5f, 1.0f);
+            SkullDecalPt f2 = proj.map(side * 2.6f, 3.4f);
+            if (f0.ok && f1.ok && f2.ok) {
+                Path2D fg;
+                fg.moveTo({f0.u, f0.v});
+                fg.lineTo({f1.u, f1.v});
+                fg.lineTo({f2.u, f2.v});
+                fg.closePath();
+                canvas.fillPath(fg, ColorF{1, 1, 1, mVis * 0.92f});
+            }
+        }
+        return;
+    }
+
+    if (mouthOpen > 0.2f) {
+        // Adorable rounded D-shape open gummy smile
+        Path2D mouth, tongue;
+        int mValid = 0, tValid = 0;
+        for (int i = 0; i <= 10; ++i) {
+            float u = static_cast<float>(i) / 10.0f;
+            appendDecalPt(mouth, proj.map(lerpf(-7.6f, 7.6f, u), 2.5f - std::sin(kPi * u) * 0.45f), mValid);
+        }
+        for (int i = 0; i <= 12; ++i) {
+            float a = (static_cast<float>(i) / 12.0f) * kPi;
+            appendDecalPt(mouth, proj.map(std::cos(a) * 7.6f, 2.5f - std::sin(a) * 4.9f), mValid);
+        }
+        for (int i = 0; i < 16; ++i) {
+            float a = static_cast<float>(i) / 16.0f * kTau;
+            appendDecalPt(tongue, proj.map(std::cos(a) * 4.6f, -0.65f + std::sin(a) * 1.65f), tValid);
+        }
+        if (mValid >= 4) {
+            mouth.closePath();
+            canvas.fillPath(mouth, ColorF::fromHex(0x8A3347, mVis));
+            if (tValid >= 4) { tongue.closePath(); canvas.fillPath(tongue, ColorF::fromHex(0xF0859C, mVis)); }
+            canvas.strokePath(mouth, 1.1f, ColorF::fromHex(0x592232, mVis * 0.72f), true, true);
+        }
+        return;
+    }
+
+    // Compact, clean, understated gentle Toothless smile (no dimple slashes)
+    std::vector<SkullDecalPt> smile;
+    smile.reserve(15);
+    for (int i = 0; i <= 14; ++i) {
+        float u = static_cast<float>(i) / 14.0f;
+        smile.push_back(proj.map(lerpf(-5.6f, 5.6f, u), 1.4f - std::sin(kPi * u) * 1.6f));
+    }
+    drawDecalCurve(canvas, smile, false, 1.15f, 0.80f / std::max(0.4f, effectiveScale),
+                   pal.mouthLine.withAlpha(mVis * pal.mouthAlpha));
+}
+
 } // namespace
+
+void ToothlessTheme::packDragonBlend(const DragonPose& p, std::array<float, kDragonBlendFields>& o) {
+    o[0] = p.root.x; o[1] = p.root.y; o[2] = p.root.z;
+    o[3] = p.yaw;
+    o[4] = p.pitch; o[5] = p.roll; o[6] = p.squash;
+    o[7] = p.pelvis.x; o[8] = p.pelvis.y; o[9] = p.pelvis.z;
+    o[10] = p.chest.x; o[11] = p.chest.y; o[12] = p.chest.z;
+    o[13] = p.head.x; o[14] = p.head.y; o[15] = p.head.z;
+    o[16] = p.headYaw; o[17] = p.headPitch; o[18] = p.headRoll;
+    o[19] = p.earPitch; o[20] = p.earSplay;
+    o[21] = p.wingSpread; o[22] = p.wingFlap;
+    o[23] = p.legFL.x; o[24] = p.legFL.y; o[25] = p.legFL.z;
+    o[26] = p.legFR.x; o[27] = p.legFR.y; o[28] = p.legFR.z;
+    o[29] = p.legBL.x; o[30] = p.legBL.y; o[31] = p.legBL.z;
+    o[32] = p.legBR.x; o[33] = p.legBR.y; o[34] = p.legBR.z;
+    o[35] = p.tailLift; o[36] = p.tailSide; o[37] = p.tailCurlSide; o[38] = p.tailWave;
+    o[39] = p.eyeOpen; o[40] = p.eyeHappy; o[41] = p.pupilSlit; o[42] = p.mouthOpen; o[43] = p.shadowScale;
+}
+
+void ToothlessTheme::unpackDragonBlend(const std::array<float, kDragonBlendFields>& v, DragonPose& p) {
+    p.root = {v[0], v[1], v[2]};
+    p.yaw = v[3];
+    p.pitch = v[4]; p.roll = v[5]; p.squash = v[6];
+    p.pelvis = {v[7], v[8], v[9]};
+    p.chest = {v[10], v[11], v[12]};
+    p.head = {v[13], v[14], v[15]};
+    p.headYaw = v[16]; p.headPitch = v[17]; p.headRoll = v[18];
+    p.earPitch = v[19]; p.earSplay = v[20];
+    p.wingSpread = clampf(v[21], 0.0f, 1.0f); p.wingFlap = v[22];
+    p.legFL = {v[23], v[24], v[25]};
+    p.legFR = {v[26], v[27], v[28]};
+    p.legBL = {v[29], v[30], v[31]};
+    p.legBR = {v[32], v[33], v[34]};
+    p.tailLift = v[35]; p.tailSide = v[36]; p.tailCurlSide = v[37]; p.tailWave = v[38];
+    p.eyeOpen = clampf(v[39], 0.0f, 1.3f); p.eyeHappy = v[40]; p.pupilSlit = clampf(v[41], 0.0f, 1.0f);
+    p.mouthOpen = clampf(v[42], 0.0f, 1.0f); p.shadowScale = clampf(v[43], 0.45f, 1.3f);
+}
+
+bool ToothlessTheme::isSlowDragonChannel(size_t idx) {
+    return idx == 21 || idx == 22 || (idx >= 35 && idx <= 38);
+}
 
 ThemeMetadata ToothlessTheme::metadata() const {
     ThemeMetadata m;
@@ -85,11 +355,25 @@ void ToothlessTheme::onMonitorChanged(const RectI& area, float dpiScale, Vec2 cu
         (area.left != monitorRect_.left || area.top != monitorRect_.top ||
          area.right != monitorRect_.right || area.bottom != monitorRect_.bottom ||
          std::abs(newDpi - dpiScale_) > 0.01f);
+    float oldS = scale_ * dpiScale_;
     monitorRect_ = area;
     dpiScale_ = newDpi;
     cursorPos_ = cursorPos;
+    float s = std::max(0.25f, scale_ * dpiScale_);
     if (isMonitorSwitch) {
         chase_.onMonitorSwitched(area, dpiScale_);
+        if (std::abs(s - oldS) > 1e-4f && s > 1e-4f) {
+            float ratio = oldS / s;
+            rootXZ_ *= ratio;
+            rootVelXZ_ *= ratio;
+            for (auto& f : feet_) {
+                f.x *= ratio; f.z *= ratio;
+                if (f.stepping) {
+                    f.stepStartX *= ratio; f.stepStartZ *= ratio;
+                    if (f.hasStepTarget) { f.stepTargetX *= ratio; f.stepTargetZ *= ratio; }
+                }
+            }
+        }
         return;
     }
     chase_.reset(cursorPos, area, scale_, dpiScale_, offset_);
@@ -97,7 +381,199 @@ void ToothlessTheme::onMonitorChanged(const RectI& area, float dpiScale, Vec2 cu
     yaw_ = chaseOut_.facingYaw3D;
     yawVel_ = 0.0f;
     charWorldPos_ = chaseOut_.position;
+    rootXZ_ = {charWorldPos_.x / s, charWorldPos_.y / (s * kRigSE)};
+    rootVelXZ_ = {};
+    feetInit_ = false;
+    poseHistInit_ = false;
+    blend_ = {};
+    idleQuietSec_ = 0.0f;
+    petFocusActive_ = false;
+    currentPose_ = evalPose(DragonState::Idle, animTime_, yaw_);
     initializedPos_ = true;
+}
+
+void ToothlessTheme::startState(DragonState next, float blendDur) {
+    if (state_ == next) return;
+    state_ = next;
+    blend_ = {true, blendDur, 0.0f, true};
+}
+
+void ToothlessTheme::applyPoseBlend(DragonPose& pose, float dt) {
+    std::array<float, kDragonBlendFields> cur{};
+    packDragonBlend(pose, cur);
+    if (!poseHistInit_) {
+        prevPose_ = cur;
+        prevPrevPose_ = cur;
+        blendDelta_.fill(0.0f);
+        blendVel_.fill(0.0f);
+        poseHistInit_ = true;
+        return;
+    }
+    if (blend_.fresh) {
+        blend_.fresh = false;
+        const float invPrevDt = 1.0f / std::max(0.004f, lastDt_);
+        for (size_t i = 0; i < kDragonBlendFields; ++i) {
+            float d = (i == 3 || i == 16) ? angleWrap(prevPose_[i] - cur[i]) : (prevPose_[i] - cur[i]);
+            float v = (i == 3 || i == 16) ? angleWrap(prevPose_[i] - prevPrevPose_[i]) : (prevPose_[i] - prevPrevPose_[i]);
+            blendDelta_[i] = d;
+            blendVel_[i] = clampf(v * invPrevDt, -180.0f, 180.0f);
+        }
+    }
+    if (blend_.active) {
+        blend_.t += dt;
+        const float maxDur = blend_.dur * 1.6f;
+        for (size_t i = 0; i < kDragonBlendFields; ++i) {
+            const float dur = isSlowDragonChannel(i) ? maxDur : blend_.dur;
+            if (blend_.t < dur) {
+                auto [h00, h10] = quinticBlendWeights(dur, blend_.t);
+                float off = blendDelta_[i] * h00 + blendVel_[i] * h10;
+                cur[i] = (i == 3 || i == 16) ? angleWrap(cur[i] + off) : (cur[i] + off);
+            }
+        }
+        if (blend_.t >= maxDur) {
+            blend_.active = false;
+        }
+    }
+    prevPrevPose_ = prevPose_;
+    prevPose_ = cur;
+    lastDt_ = dt;
+    unpackDragonBlend(cur, pose);
+}
+
+void ToothlessTheme::updateFootLocks(DragonPose& pose, float dt, bool forceAir, float airH) {
+    Vec3* legs[4] = {&pose.legFL, &pose.legFR, &pose.legBL, &pose.legBR};
+    float ang = pose.yaw;
+    float cy = std::cos(ang), sy = std::sin(ang);
+    float rx = rootXZ_.x + pose.root.x;
+    float rz = rootXZ_.y + pose.root.z;
+    bool stand = (state_ == DragonState::Idle || state_ == DragonState::Sit || state_ == DragonState::Loading);
+    bool air = (forceAir || airH > 1.2f || !stand);
+
+    constexpr float kFlatY = 0.612f;
+    float sp = std::hypot(rootVelXZ_.x, rootVelXZ_.y * kFlatY) + std::abs(yawVel_) * 20.0f;
+    float stepDur = clampf(0.17f - sp * 2e-4f, 0.09f, 0.17f);
+    int steppingCount = 0;
+    struct Cand { float dist; int idx; };
+    std::vector<Cand> cands;
+
+    for (int i = 0; i < 4; ++i) {
+        auto& f = feet_[i];
+        float bx = rx + legs[i]->x * cy + legs[i]->z * sy;
+        float bz = rz - legs[i]->x * sy + legs[i]->z * cy;
+        if (!feetInit_) {
+            f = {bx, bz, legs[i]->y, bx, bz, legs[i]->y, 0, 0, 0, true, false};
+        }
+        f.bx = bx; f.bz = bz; f.by = legs[i]->y;
+        if (air || legs[i]->y > 0.9f) {
+            f.stepping = false;
+            f.down = false;
+            float decay = std::exp(-dt / (air ? 0.05f : 0.04f));
+            f.rx *= decay; f.rz *= decay; f.h *= decay;
+        } else if (f.stepping) {
+            ++steppingCount;
+            f.stepU = std::min(1.0f, f.stepU + dt / f.stepDur);
+            float e = smoothstep(0.0f, 1.0f, f.stepU);
+            float w = f.hasStepTarget ? (1.0f - smoothstep(0.35f, 0.70f, f.stepU)) : 1.0f;
+            float gx = bx + clampf(rootVelXZ_.x * f.stepDur * 0.6f, -14.0f, 14.0f);
+            float gz = bz + clampf(rootVelXZ_.y * f.stepDur * 0.6f, -14.0f, 14.0f);
+            f.stepTargetX = (w == 1.0f) ? gx : lerpf(f.stepTargetX, gx, w);
+            f.stepTargetZ = (w == 1.0f) ? gz : lerpf(f.stepTargetZ, gz, w);
+            f.hasStepTarget = true;
+            f.rx = lerpf(f.stepStartX, f.stepTargetX, e) - bx;
+            f.rz = lerpf(f.stepStartZ, f.stepTargetZ, e) - bz;
+            f.h = f.stepH * std::sin(kPi * f.stepU);
+            if (f.stepU >= 1.0f) { f.stepping = false; f.down = true; f.h = 0.0f; }
+        } else {
+            if (f.down) { f.rx = f.x - bx; f.rz = f.z - bz; }
+            else f.down = true;
+            f.h *= std::exp(-dt / 0.03f);
+            cands.push_back({std::hypot(f.rx, f.rz * kFlatY), i});
+        }
+    }
+    feetInit_ = true;
+
+    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.dist > b.dist; });
+    static const int kPair[4] = {1, 0, 3, 2};
+    float thresh = (speed_ < 20.0f && std::abs(yawVel_) < 0.6f) ? 2.2f : 9.0f;
+    float maxDist = 17.0f;
+    for (const auto& c : cands) {
+        if (c.dist > maxDist || (c.dist > thresh && steppingCount < 2 && !feet_[kPair[c.idx]].stepping)) {
+            auto& f = feet_[c.idx];
+            f.stepping = true;
+            f.stepU = 0.0f;
+            f.stepDur = (c.dist > maxDist) ? (stepDur * 0.75f) : stepDur;
+            f.stepStartX = f.x;
+            f.stepStartZ = f.z;
+            f.hasStepTarget = false;
+            f.stepH = clampf(3.0f + c.dist * 0.35f, 3.0f, 9.0f);
+            ++steppingCount;
+        }
+    }
+
+    for (int i = 0; i < 4; ++i) {
+        auto& f = feet_[i];
+        float wx = f.bx + f.rx;
+        float wz = f.bz + f.rz;
+        f.x = wx; f.z = wz; f.y = legs[i]->y + f.h;
+        float relX = wx - rx, relZ = wz - rz;
+        legs[i]->x = relX * cy - relZ * sy;
+        legs[i]->z = relX * sy + relZ * cy;
+        legs[i]->y = f.y;
+    }
+}
+
+void ToothlessTheme::updateInertia(DragonPose& pose, float dt, Vec2 targetXZ) {
+    float wTarget = (state_ == DragonState::Idle) ? 1.0f
+                  : (state_ == DragonState::Sit || state_ == DragonState::Loading) ? 0.30f
+                  : (state_ == DragonState::Walk || state_ == DragonState::FlySprint) ? 0.45f : 0.0f;
+    lookW_ = lerpf(lookW_, wTarget, expSmoothing(11.0f, dt));
+
+    float h = dt * 0.25f;
+    for (int i = 0; i < 4; ++i) {
+        float lv = 1.0f - std::exp(-h / 0.03f);
+        lagV_ = lerp2(lagV_, rootVelXZ_, lv);
+        lagA_.x += ((lagV_.x - lagT_.x) * 300.0f - lagA_.x * 17.0f) * h;
+        lagA_.y += ((lagV_.y - lagT_.y) * 300.0f - lagA_.y * 17.0f) * h;
+        lagT_ += lagA_ * h;
+        tailSwingV_ += ((clampf(yawVel_, -9.0f, 9.0f) * 0.075f - tailSwingX_) * 210.0f - tailSwingV_ * 13.0f) * h;
+        tailSwingX_ += tailSwingV_ * h;
+    }
+
+    float cy = std::cos(yaw_), sy = std::sin(yaw_);
+    float lx = lagT_.x - lagV_.x, lz = lagT_.y - lagV_.y;
+    float fwdLag = 5.5f * std::tanh(((lx * sy + lz * cy) * 0.02f) / 5.5f) * lookW_;
+    float sideLag = 3.8f * std::tanh(((lx * cy - lz * sy) * 0.016f) / 3.8f) * lookW_;
+
+    pose.pelvis.z += fwdLag * 0.38f;
+    pose.chest.z += fwdLag * 0.78f;
+    pose.head.z += fwdLag * 1.25f;
+    pose.head.y -= std::abs(fwdLag) * 0.28f;
+    pose.headPitch += fwdLag * 0.020f;
+    pose.pelvis.x += sideLag * 0.3f;
+    pose.chest.x += sideLag * 0.55f;
+    pose.head.x += sideLag * 1.0f;
+    pose.headRoll -= sideLag * 0.02f;
+    pose.earPitch += std::max(0.0f, -fwdLag) * 0.022f;
+
+    float ts = 0.72f * std::tanh(tailSwingX_ / 0.72f) * lookW_;
+    pose.tailSide -= ts * 0.55f;
+    pose.tailCurlSide -= ts * 1.35f;
+
+    float ax = targetXZ.x - rootXZ_.x;
+    float az = targetXZ.y - rootXZ_.y;
+    float ad = std::hypot(ax, az);
+    float tyaw = 0.0f, tpitch = 0.0f;
+    if ((state_ == DragonState::Idle || state_ == DragonState::Sit) && ad > 0.4f * kReachT) {
+        float rel = angleWrap(std::atan2(ax, az) - yaw_);
+        tyaw = clampf(rel, -0.82f, 0.82f) * (std::abs(rel) > 2.6f ? 0.3f : 1.0f);
+        tpitch = -clampf((kReachT - ad) / (kReachT * 1.5f), -0.18f, 0.22f);
+    }
+    float lk = 1.0f - std::exp(-dt / 0.055f);
+    lookYaw_ = lerpf(lookYaw_, tyaw * 0.8f, lk);
+    lookPitch_ = lerpf(lookPitch_, tpitch, lk);
+    pose.headYaw += lookYaw_ * lookW_;
+    pose.headPitch += lookPitch_ * lookW_;
+    pose.headRoll -= lookYaw_ * 0.12f * lookW_;
 }
 
 void ToothlessTheme::update(const InputSnapshot& input, double dtRaw) {
@@ -109,8 +585,7 @@ void ToothlessTheme::update(const InputSnapshot& input, double dtRaw) {
 
     if (!initializedPos_) onMonitorChanged(monitorRect_, dpiScale_, cursorPos_);
 
-    // Gesture tracking: SoftPet triggers Toothless Dance! HardShake triggers SpinFall!
-    // Use animTime_ consistently as the action/timer timebase so pauses or lag never freeze poses.
+    // Gesture tracking: SoftPet triggers Toothless Dance near the pet spot! HardShake triggers SpinFall!
     double nowMs = animTime_ * 1000.0;
     if (gesture_.add(cursorPos_, nowMs)) {
         auto gr = gesture_.read(nowMs);
@@ -119,11 +594,16 @@ void ToothlessTheme::update(const InputSnapshot& input, double dtRaw) {
             actionStart_ = animTime_;
             actionUntil_ = animTime_ + 2.4;
             gestureCooldown_ = animTime_ + 2.6;
+            idleQuietSec_ = 0.0f;
+            petFocusActive_ = false;
         } else if (gr.kind == GestureKind::SoftPet && animTime_ >= gestureCooldown_ && state_ != DragonState::SpinFall) {
             activeAction_ = DragonState::Dance;
             actionStart_ = animTime_;
             actionUntil_ = animTime_ + 2.2;
             gestureCooldown_ = animTime_ + 2.4;
+            petFocusScreen_ = chaseOut_.position;
+            petFocusActive_ = true;
+            idleQuietSec_ = 0.0f;
         }
     }
 
@@ -131,6 +611,8 @@ void ToothlessTheme::update(const InputSnapshot& input, double dtRaw) {
         activeAction_ = DragonState::PouncePlasma;
         actionStart_ = animTime_;
         actionUntil_ = animTime_ + 0.62;
+        idleQuietSec_ = 0.0f;
+        petFocusActive_ = false;
         wingSpreadSpring_.impulse(4.0f);
         Vec2 toCur = cursorPos_ - charWorldPos_;
         float tl = std::max(1.0f, length2(toCur));
@@ -139,43 +621,62 @@ void ToothlessTheme::update(const InputSnapshot& input, double dtRaw) {
         activeAction_ = DragonState::Dance;
         actionStart_ = animTime_;
         actionUntil_ = animTime_ + 2.2;
+        idleQuietSec_ = 0.0f;
     }
-    const int wy = input.effectiveWheelY();
-    const int wx = input.effectiveWheelX();
-    if (wy != 0) {
-        twirl_.reset();
-        flip_.trigger(wy, 0.62f);
+    const WheelDominantAxis wheelAxis = resolveWheelAxis(input.effectiveWheelY(), input.effectiveWheelX());
+    if (wheelAxis == WheelDominantAxis::Vertical) {
+        twirlDrive_.reset();
+        flipDrive_.impulse(somersaultDeltaFromWheelY(input.effectiveWheelY()), 9.8f, 0.22f);
         activeAction_ = DragonState::BarrelRoll;
         actionStart_ = animTime_;
-        actionUntil_ = animTime_ + flip_.duration;
-    } else if (wx != 0) {
-        flip_.reset();
-        twirl_.trigger(wx, 0.56f);
+        actionUntil_ = animTime_ + 0.85;
+        idleQuietSec_ = 0.0f;
+    } else if (wheelAxis == WheelDominantAxis::Horizontal) {
+        flipDrive_.reset();
+        twirlDrive_.impulse(input.effectiveWheelX(), 10.6f, 0.22f);
         activeAction_ = DragonState::WheelSpin;
         actionStart_ = animTime_;
-        actionUntil_ = animTime_ + twirl_.duration;
+        actionUntil_ = animTime_ + 0.85;
+        idleQuietSec_ = 0.0f;
     }
     if (input.shakeTriggered) {
         activeAction_ = DragonState::SpinFall;
         actionStart_ = animTime_;
         actionUntil_ = animTime_ + 2.4;
+        idleQuietSec_ = 0.0f;
+        petFocusActive_ = false;
     }
 
-    flip_.step(dt);
-    twirl_.step(dt);
+    flipDrive_.step(dt);
+    twirlDrive_.step(dt);
     if (activeAction_ == DragonState::BarrelRoll) {
-        actionUntil_ = flip_.isActive() ? (animTime_ + std::max(0.01f, flip_.duration - flip_.elapsed)) : animTime_;
+        actionUntil_ = flipDrive_.isActive() ? (animTime_ + 0.12) : animTime_;
     } else if (activeAction_ == DragonState::WheelSpin) {
-        actionUntil_ = twirl_.isActive() ? (animTime_ + std::max(0.01f, twirl_.duration - twirl_.elapsed)) : animTime_;
+        actionUntil_ = twirlDrive_.isActive() ? (animTime_ + 0.12) : animTime_;
     }
 
     bool actionActive = (animTime_ < actionUntil_);
+    if (!actionActive) petFocusActive_ = false;
     bool loading = (input.semanticCursor == CursorSemantic::Wait);
     bool moved = (length2(input.delta) > 3.5f * dpiScale_ || input.speed > 55.0f * dpiScale_);
+
+    if (moved || input.dragging || actionActive) {
+        idleQuietSec_ = 0.0f;
+    } else if (chaseOut_.atHome) {
+        idleQuietSec_ += dt;
+    }
+
+    const bool wasAsleep = (state_ == DragonState::Sleep);
+    const bool wakeFromMove = wasAsleep && (moved || input.dragging || actionActive);
+    if (wakeFromMove) {
+        wakeTimer_ = 0.34f;
+    } else if (wakeTimer_ > 0.0f) {
+        wakeTimer_ = std::max(0.0f, wakeTimer_ - dt);
+    }
+
     bool sleepingOrSitting = (!moved && !input.dragging && !actionActive &&
-                              chaseOut_.atHome && input.quietSeconds >= 1.6);
+                              chaseOut_.atHome && (wasAsleep || idleQuietSec_ >= 1.2f));
     bool lockMove = (actionActive && (activeAction_ == DragonState::SpinFall ||
-                                      activeAction_ == DragonState::Dance ||
                                       activeAction_ == DragonState::BarrelRoll ||
                                       activeAction_ == DragonState::WheelSpin)) ||
                     sleepingOrSitting;
@@ -184,7 +685,7 @@ void ToothlessTheme::update(const InputSnapshot& input, double dtRaw) {
     cin.cursorPos = cursorPos_;
     cin.cursorDelta = input.delta;
     cin.cursorSpeed = input.speed;
-    cin.quietSeconds = input.quietSeconds;
+    cin.quietSeconds = idleQuietSec_;
     cin.monitorRect = monitorRect_;
     cin.scale = scale_;
     cin.dpiScale = dpiScale_;
@@ -194,24 +695,44 @@ void ToothlessTheme::update(const InputSnapshot& input, double dtRaw) {
     cin.dragging = input.dragging;
     cin.directFollow = (followMode_ == FollowMode::Direct);
     cin.allowPounce = (!input.dragging && !actionActive);
+    if (petFocusActive_ && activeAction_ == DragonState::Dance && !input.dragging) {
+        cin.hasOverrideTarget = true;
+        cin.overrideTarget = petFocusScreen_;
+    }
     chaseOut_ = chase_.step(cin, dt);
 
+    const float sPx = std::max(0.25f, scale_ * dpiScale_);
+    Vec2 prevRootXZ = rootXZ_;
     charWorldPos_ = chaseOut_.position;
+    rootXZ_ = {charWorldPos_.x / sPx, charWorldPos_.y / (sPx * kRigSE)};
+    rootVelXZ_ = (rootXZ_ - prevRootXZ) / dt;
     speed_ = chaseOut_.speed;
     stridePhase_ = chaseOut_.stridePhase;
 
-    if (input.dragging) state_ = DragonState::DragOrb;
-    else if (actionActive) state_ = activeAction_;
-    else if (chaseOut_.state == ChaseState::PouncePrep) state_ = DragonState::PouncePrep;
-    else if (chaseOut_.state == ChaseState::PounceAir) state_ = DragonState::PounceAir;
-    else if (chaseOut_.state == ChaseState::PounceLand) state_ = DragonState::PounceLand;
-    else if (chaseOut_.state == ChaseState::SkidTurn) state_ = DragonState::SkidTurn;
-    else if (chaseOut_.state == ChaseState::AccelerateRun) state_ = (chaseOut_.speedNorm > 0.58f) ? DragonState::FlySprint : DragonState::Walk;
-    else if (chaseOut_.state == ChaseState::Walk) state_ = DragonState::Walk;
-    else if (chaseOut_.atHome && input.quietSeconds >= 4.6) state_ = DragonState::Sleep;
-    else if (loading && speed_ < 40.0f && chaseOut_.atHome) state_ = DragonState::Loading;
-    else if (chaseOut_.atHome && input.quietSeconds >= 1.6) state_ = DragonState::Sit;
-    else state_ = DragonState::Idle;
+    DragonState nextState = DragonState::Idle;
+    if (input.dragging) nextState = DragonState::DragOrb;
+    else if (actionActive) nextState = activeAction_;
+    else if (wakeTimer_ > 0.0f) nextState = DragonState::Wake;
+    else if (chaseOut_.state == ChaseState::PouncePrep) nextState = DragonState::PouncePrep;
+    else if (chaseOut_.state == ChaseState::PounceAir) nextState = DragonState::PounceAir;
+    else if (chaseOut_.state == ChaseState::PounceLand) nextState = DragonState::PounceLand;
+    else if (chaseOut_.state == ChaseState::SkidTurn) nextState = DragonState::SkidTurn;
+    else if (chaseOut_.state == ChaseState::AccelerateRun) nextState = (chaseOut_.speedNorm > 0.58f) ? DragonState::FlySprint : DragonState::Walk;
+    else if (chaseOut_.state == ChaseState::Walk) nextState = DragonState::Walk;
+    else if (wasAsleep && !moved && !input.dragging) nextState = DragonState::Sleep;
+    else if (chaseOut_.atHome && idleQuietSec_ >= 3.2f) nextState = DragonState::Sleep;
+    else if (loading && speed_ < 40.0f && chaseOut_.atHome) nextState = DragonState::Loading;
+    else if (chaseOut_.atHome && idleQuietSec_ >= 1.2f) nextState = DragonState::Sit;
+    else nextState = DragonState::Idle;
+
+    if (nextState != state_) {
+        float blendDur = (nextState == DragonState::Sleep) ? 0.28f
+                       : (nextState == DragonState::Sit) ? 0.22f
+                       : (nextState == DragonState::Wake) ? 0.14f
+                       : (nextState == DragonState::PouncePrep || nextState == DragonState::PounceAir) ? 0.08f
+                       : 0.16f;
+        startState(nextState, blendDur);
+    }
 
     if (state_ == DragonState::Dance) {
         float err = angleWrap(0.0f - yaw_);
@@ -291,18 +812,34 @@ void ToothlessTheme::update(const InputSnapshot& input, double dtRaw) {
         }
     }
 
+    // Build Cat-grade blended, foot-locked, inertia-coupled pose for live rendering.
+    DragonPose livePose = evalPose(state_, animTime_, yaw_,
+                                   chaseOut_.stateProgress, chaseOut_.airHeight,
+                                   chaseOut_.shadowScale, chaseOut_.shadowAlpha);
+    applyPoseBlend(livePose, dt);
+    updateInertia(livePose, dt, {cursorPos_.x / sPx, cursorPos_.y / (sPx * kRigSE)});
+    bool forceAir = (state_ == DragonState::FlySprint || state_ == DragonState::PounceAir ||
+                     state_ == DragonState::DragOrb || state_ == DragonState::BarrelRoll ||
+                     state_ == DragonState::WheelSpin || state_ == DragonState::Dance ||
+                     state_ == DragonState::SpinFall || state_ == DragonState::Sleep);
+    updateFootLocks(livePose, dt, forceAir, chaseOut_.airHeight);
+    currentPose_ = livePose;
+
     particles_.update(dt);
 }
 
 double ToothlessTheme::recommendedHz(int maxFps) const {
+    if (state_ == DragonState::Sleep && !orbActive_ && !flipDrive_.isActive() &&
+        !twirlDrive_.isActive() && !blend_.active) {
+        return 15.0;
+    }
     if (orbActive_ || particles_.hasAlive() || speed_ > 25.0f * dpiScale_ ||
-        flip_.isActive() || twirl_.isActive() ||
+        flipDrive_.isActive() || twirlDrive_.isActive() || blend_.active ||
         state_ == DragonState::PouncePlasma || state_ == DragonState::Dance ||
         state_ == DragonState::BarrelRoll || state_ == DragonState::WheelSpin ||
-        state_ == DragonState::SpinFall) {
+        state_ == DragonState::SpinFall || state_ == DragonState::Wake) {
         return static_cast<double>(std::min(maxFps, 120));
     }
-    if (state_ == DragonState::Sleep) return 15.0;
     return std::min(maxFps, 45);
 }
 
@@ -319,7 +856,9 @@ LayerRequest ToothlessTheme::characterLayerRequest() const {
 }
 
 ToothlessTheme::DragonPose ToothlessTheme::evalPose(DragonState st, float t, float yawRad,
-                                                    float locoProg, float airH, float shScale, float shAlpha) const {
+                                                    float locoProg, float airH, float shScale, float shAlpha,
+                                                    double actionStartOverride) const {
+    const double effActionStart = (actionStartOverride >= 0.0) ? actionStartOverride : actionStart_;
     DragonPose p;
     p.yaw = yawRad;
     p.earPitch = earPerkSpring_.value;
@@ -335,9 +874,9 @@ ToothlessTheme::DragonPose ToothlessTheme::evalPose(DragonState st, float t, flo
 
     switch (st) {
     case DragonState::Idle:
-        p.tailSide = 0.35f + 0.16f * std::sin(t * 1.8f);
-        p.tailCurlSide = -0.85f + 0.35f * std::sin(t * 1.8f - 0.5f);
-        p.tailLift = 0.14f;
+        p.tailSide = 0.58f + 0.16f * std::sin(t * 1.8f);
+        p.tailCurlSide = -0.78f + 0.30f * std::sin(t * 1.8f - 0.5f);
+        p.tailLift = 0.24f;
         break;
     case DragonState::Walk: {
         float w = stridePhase_;
@@ -408,8 +947,21 @@ ToothlessTheme::DragonPose ToothlessTheme::evalPose(DragonState st, float t, flo
         p.fxPhase = std::fmod(t / 3.6f, 1.0f);
         p.shadowScale = 1.06f;
         break;
+    case DragonState::Wake: {
+        float u = clampf(1.0f - wakeTimer_ / 0.34f, 0.0f, 1.0f);
+        float stretch = std::sin(u * kPi);
+        p.pelvis = {0, 20.0f + 5.0f * stretch, -16.0f};
+        p.chest = {0, 22.0f - 4.0f * stretch, 14.0f};
+        p.head = {0, 40.0f + 5.0f * stretch, 24.0f};
+        p.earPitch = lerpf(-0.25f, 0.28f, u);
+        p.wingSpread = 0.08f + 0.38f * stretch;
+        p.wingFlap = 0.14f * stretch;
+        p.eyeOpen = smoothstep(0.15f, 0.65f, u);
+        p.tailLift = lerpf(0.0f, 0.32f, stretch);
+        break;
+    }
     case DragonState::PouncePlasma: {
-        float u = clampf(static_cast<float>((t - actionStart_) / 0.62), 0.0f, 1.0f);
+        float u = clampf(static_cast<float>((t - effActionStart) / 0.62), 0.0f, 1.0f);
         float lunge = std::sin(kPi * u);
         p.wingSpread = 0.72f;
         p.wingFlap = 0.25f * lunge;
@@ -467,27 +1019,27 @@ ToothlessTheme::DragonPose ToothlessTheme::evalPose(DragonState st, float t, flo
         p.shadowScale = 0.86f;
         break;
     case DragonState::BarrelRoll: {
-        const float arc = flip_.hopArc();
-        p.pitch = flip_.angle;
+        const float arc = flipDrive_.hopArc();
+        p.pitch = flipDrive_.angle;
         p.wingSpread = 0.92f;
-        p.wingFlap = 0.25f * std::sin(flip_.angle);
+        p.wingFlap = 0.25f * std::sin(flipDrive_.angle);
         p.root.y = 10.0f + 26.0f * arc;
         p.shadowScale = 1.0f - 0.26f * arc;
         p.shadowAlpha = 1.0f - 0.30f * arc;
         break;
     }
     case DragonState::WheelSpin: {
-        const float arc = twirl_.hopArc();
-        p.yaw += twirl_.angle;
-        p.roll = -twirl_.dir * 0.24f * arc;
+        const float arc = twirlDrive_.hopArc();
+        p.yaw += twirlDrive_.angle;
+        p.roll = -twirlDrive_.dir * 0.24f * arc;
         p.root.y = 10.0f * arc;
         p.wingSpread = 0.85f;
-        p.wingFlap = 0.22f * std::sin(twirl_.angle);
-        p.tailSide = -twirl_.dir * 0.55f * arc;
+        p.wingFlap = 0.22f * std::sin(twirlDrive_.angle);
+        p.tailSide = -twirlDrive_.dir * 0.55f * arc;
         break;
     }
     case DragonState::SpinFall: {
-        float u = clampf(static_cast<float>((t - actionStart_) / 2.4), 0.0f, 1.0f);
+        float u = clampf(static_cast<float>((t - effActionStart) / 2.4), 0.0f, 1.0f);
         p.yaw += u * kTau * 2.5f * (1.0f - smoothstep(0.35f, 0.55f, u));
         float flop = smoothstep(0.45f, 0.60f, u) * (1.0f - smoothstep(0.84f, 0.96f, u));
         p.roll = flop * 155.0f * kDegT;
@@ -696,8 +1248,8 @@ void ToothlessTheme::buildDragonSdf(const SolvedDragon& rig, const DragonPose& p
     sdf_.addEllipsoid(kPartSkull, rig.head, rig.hx, rig.hy, rig.hz,
                       kDragonSkullR.x, kDragonSkullR.y, kDragonSkullR.z, fy, false);
     for (float side : {1.0f, -1.0f}) {
-        Vec3 nubPos = rig.head + rig.hx * (side * 25.0f) + rig.hy * (-2.5f) + rig.hz * (-4.5f);
-        sdf_.addEllipsoid(kPartSkull, nubPos, rig.hx, rig.hy, rig.hz, 7.6f, 4.0f, 5.0f, fy, false);
+        Vec3 nubPos = rig.head + rig.hx * (side * 25.0f) + rig.hy * (-1.6f) + rig.hz * (-5.0f);
+        sdf_.addEllipsoid(kPartSkull, nubPos, rig.hx, rig.hy, rig.hz, 7.0f, 3.6f, 4.6f, fy, false);
     }
     sdf_.addPartGroup(kPartSkull, sf, sdf_.atomCount() - 1, 2);
 
@@ -851,261 +1403,39 @@ void ToothlessTheme::drawDorsalScutes(Canvas2D& canvas, const SolvedDragon& rig,
 }
 
 void ToothlessTheme::drawDragonFace(Canvas2D& canvas, const SolvedDragon& rig, const DragonPose& pose,
-                                    float scale, bool lightFury, int faceStyle) const {
-    const ColorF irisOuter = lightFury ? ColorF::fromHex(0x176FC8) : ColorF::fromHex(0x166B2D);
-    const ColorF irisMid   = lightFury ? ColorF::fromHex(0x53D0FF) : ColorF::fromHex(0x5EEB4C);
-    const ColorF irisRim   = lightFury ? ColorF::fromHex(0xD4FAFF) : ColorF::fromHex(0xCEFF7D);
-    const ColorF pupilCol  = ColorF::fromHex(0x06070B);
-    const ColorF lineCol   = lightFury ? ColorF::fromHex(0x6D86AD) : ColorF::fromHex(0x526082);
-    const ColorF browCol   = lightFury ? ColorF::fromHex(0x7E98C2) : ColorF::fromHex(0x3E4966);
-    const ColorF scaleCol  = lightFury ? ColorF::fromHex(0x9FB5D6, 0.78f) : ColorF::fromHex(0x3D4863, 0.88f);
-
+                                    float effectiveScale, bool lightFury) const {
+    const DragonFacePalette pal = dragonFacePalette(lightFury);
+    const bool fierce = (pose.plasmaGlow > 0.12f || pose.pupilSlit > 0.65f);
     SkullDecalProjector proj;
 
-    // Subtle forehead dragon scale flecks (gives authentic Night Fury texture!)
-    if (pose.spinAlpha <= 0.05f) {
-        if (faceStyle == 2) {
-            static const float kDia[4][2] = {{0.0f, 0.64f}, {-0.26f, 0.56f}, {0.26f, 0.56f}, {0.0f, 0.82f}};
-            for (const auto& sc : kDia) {
-                proj.setup(sdf_, rig.head, rig.hx, rig.hy, rig.hz, kDragonSkullR, kHeadScaleT, sc[0], sc[1], 0.4f);
-                SkullDecalPt p = proj.map(0.0f, 0.0f);
-                if (!p.ok || p.facing < 0.22f) continue;
-                Path2D dm;
-                dm.moveTo({p.u, p.v - 2.2f});
-                dm.lineTo({p.u + 1.7f, p.v});
-                dm.lineTo({p.u, p.v + 2.2f});
-                dm.lineTo({p.u - 1.7f, p.v});
-                dm.closePath();
-                canvas.fillPath(dm, scaleCol.withAlpha(scaleCol.a * smoothstep(0.22f, 0.42f, p.facing)));
-            }
-        } else {
-            static const float kSpots[3][3] = {
-                {-0.26f, 0.64f, 1.4f}, {0.26f, 0.64f, 1.4f}, {0.0f, 0.72f, 1.55f}
-            };
-            for (const auto& sc : kSpots) {
-                proj.setup(sdf_, rig.head, rig.hx, rig.hy, rig.hz, kDragonSkullR, kHeadScaleT, sc[0], sc[1], 0.4f);
-                SkullDecalPt p = proj.map(0.0f, 0.0f);
-                if (!p.ok || p.facing < 0.22f) continue;
-                canvas.fillEllipse({p.u, p.v}, sc[2] * 1.1f, sc[2] * 0.72f,
-                                   scaleCol.withAlpha(scaleCol.a * smoothstep(0.22f, 0.42f, p.facing)));
-            }
-        }
-    }
-
-    // Optional soft rosy cheek tint for Candidate B (chibi cat-dragon)
-    if (faceStyle == 1 && pose.eyeDizzy <= 0.5f) {
-        for (float side : {1.0f, -1.0f}) {
-            proj.setup(sdf_, rig.head, rig.hx, rig.hy, rig.hz, kDragonSkullR, kHeadScaleT, side * 0.68f, -0.14f, 0.35f);
-            SkullDecalPt cp = proj.map(0.0f, 0.0f);
-            if (!cp.ok || cp.facing < 0.16f) continue;
-            float vis = smoothstep(0.16f, 0.35f, cp.facing);
-            canvas.fillEllipse({cp.u, cp.v}, 4.8f, 2.4f,
-                               (lightFury ? ColorF::fromHex(0xFF9EC4, 0.36f * vis) : ColorF::fromHex(0xD87CA8, 0.30f * vis)));
-        }
-    }
-
-    // Eyes with multi-stop chartreuse-emerald iris, heavy expressive brow ridge & dual catchlights
-    const float eyeRx = (faceStyle == 1) ? 8.6f : (faceStyle == 2) ? 8.4f : 7.8f;
-    const float eyeRy = (faceStyle == 1) ? 7.8f : (faceStyle == 2) ? 5.5f : 6.9f;
-    const float eyeAz = (faceStyle == 1) ? 0.50f : 0.47f;
-    const float eyeEl = (faceStyle == 1) ? 0.12f : 0.14f;
-    const float slitBase = (faceStyle == 2) ? std::max(pose.pupilSlit, 0.52f)
-                         : (faceStyle == 1) ? (pose.pupilSlit * 0.35f)
-                         : pose.pupilSlit;
-    const bool fierce = (pose.plasmaGlow > 0.12f || pose.pupilSlit > 0.65f);
-
+    // Sleek almond cat-dragon eyes with coherent un-mirrored catchlights & happy/sleep states
     for (float side : {1.0f, -1.0f}) {
         proj.setup(sdf_, rig.head, rig.hx, rig.hy, rig.hz, kDragonSkullR, kHeadScaleT,
-                   side * eyeAz, eyeEl, 0.4f);
+                   side * 0.48f, 0.17f, 0.4f);
         float vis = smoothstep(0.08f, 0.25f, proj.map(0, 0).facing);
         if (vis <= 0.01f) continue;
-
-        if (pose.eyeDizzy > 0.5f) {
-            std::vector<SkullDecalPt> sp;
-            for (int i = 0; i <= 32; ++i) {
-                float u = static_cast<float>(i) / 32.0f;
-                float a = u * kTau * 2.1f + pose.fxPhase * kTau * 2.0f * side;
-                float r = 7.4f * (0.08f + 0.92f * u);
-                sp.push_back(proj.map(std::cos(a) * r * side, std::sin(a) * r));
-            }
-            drawDecalCurve(canvas, sp, false, 1.9f, 0.9f / std::max(0.4f, scale), irisMid.withAlpha(vis));
-            continue;
-        }
-
-        if (pose.eyeOpen < 0.35f) {
-            std::vector<SkullDecalPt> arc;
-            for (int i = 0; i <= 12; ++i) {
-                float u = static_cast<float>(i) / 12.0f;
-                float x = lerpf(-6.8f, 6.8f, u);
-                float y = -1.2f + std::sin(kPi * u) * 3.0f;
-                arc.push_back(proj.map(x, y));
-            }
-            drawDecalCurve(canvas, arc, false, 2.2f, 1.0f / std::max(0.4f, scale), irisMid.withAlpha(vis));
-            continue;
-        }
-
-        auto buildEyeShape = [&](float rx, float ry, float oy, float slant) -> Path2D {
-            Path2D p;
-            int valid = 0;
-            for (int i = 0; i < 24; ++i) {
-                float a = static_cast<float>(i) / 24.0f * kTau;
-                float cx = std::cos(a) * rx;
-                float sy = std::sin(a) * ry;
-                float skew = cx * slant * side;
-                SkullDecalPt pt = proj.map(cx, oy + sy + skew);
-                if (!pt.ok) continue;
-                if (valid == 0) p.moveTo({pt.u, pt.v});
-                else p.lineTo({pt.u, pt.v});
-                ++valid;
-            }
-            if (valid >= 4) p.closePath();
-            return p;
+        DragonEyeParams ep{
+            side, vis, pose.eyeOpen, pose.eyeHappy, pose.eyeDizzy,
+            pose.pupilSlit, pose.fxPhase, fierce, effectiveScale
         };
-
-        const float slant = (faceStyle == 2) ? 0.14f : (fierce ? 0.10f : 0.04f);
-        Path2D iris = buildEyeShape(eyeRx, eyeRy, 0.0f, slant);
-        Path2D irisMidP = buildEyeShape(eyeRx * 0.85f, eyeRy * 0.82f, -0.35f, slant * 0.8f);
-        Path2D irisRimP = buildEyeShape(eyeRx * 0.62f, eyeRy * 0.36f, -eyeRy * 0.38f, 0.0f);
-        float slit = clampf(slitBase, 0.0f, 1.0f);
-        float prx = (faceStyle == 1) ? lerpf(6.1f, 3.0f, slit) : lerpf(5.3f, 2.0f, slit);
-        float pry = (faceStyle == 1) ? lerpf(5.8f, 6.4f, slit) : lerpf(5.1f, eyeRy * 0.88f, slit);
-        Path2D pupil = buildEyeShape(prx, pry, 0.05f, 0.0f);
-
-        if (!iris.empty()) canvas.fillPath(iris, irisOuter.withAlpha(vis));
-        if (!irisMidP.empty()) canvas.fillPath(irisMidP, irisMid.withAlpha(vis));
-        if (!irisRimP.empty()) canvas.fillPath(irisRimP, irisRim.withAlpha(vis * 0.72f));
-        if (!pupil.empty()) canvas.fillPath(pupil, pupilCol.withAlpha(vis));
-
-        // Dual glossy highlights (+ bonus tiny rim dot in A/B)
-        SkullDecalPt sp1 = proj.map(-2.4f * side, eyeRy * 0.34f);
-        SkullDecalPt sp2 = proj.map(2.2f * side, -eyeRy * 0.28f);
-        SkullDecalPt sp3 = proj.map(-0.6f * side, -eyeRy * 0.56f);
-        if (sp1.ok) canvas.fillCircle({sp1.u, sp1.v}, (faceStyle == 1) ? 2.55f : 2.15f, ColorF{1, 1, 1, vis * 0.97f});
-        if (sp2.ok) canvas.fillCircle({sp2.u, sp2.v}, (faceStyle == 1) ? 1.35f : 1.05f, ColorF{1, 1, 1, vis * 0.92f});
-        if (sp3.ok && faceStyle != 2) canvas.fillCircle({sp3.u, sp3.v}, 0.72f, irisRim.withAlpha(vis * 0.88f));
-
-        // Expressive upper brow overhang curve along top edge of eye
-        if (faceStyle != 1 || fierce) {
-            std::vector<SkullDecalPt> brow;
-            for (int i = 0; i <= 10; ++i) {
-                float u = static_cast<float>(i) / 10.0f;
-                float bx = lerpf(-eyeRx * 0.95f, eyeRx * 0.95f, u) * side;
-                float arch = std::sin(kPi * u) * ((faceStyle == 2) ? 1.4f : 2.1f);
-                float tiltY = (fierce || faceStyle == 2) ? lerpf(-1.8f, 1.2f, u) : lerpf(-0.3f, 0.7f, u);
-                brow.push_back(proj.map(bx, eyeRy * 0.94f + arch + tiltY));
-            }
-            drawDecalCurve(canvas, brow, false, (faceStyle == 2) ? 2.4f : 1.85f,
-                           0.95f / std::max(0.4f, scale), browCol.withAlpha(vis * 0.95f));
-        }
+        drawDragonEye(canvas, proj, pal, ep);
     }
 
-    // Two cute outward-angled comma nostril slits on the short blunt snout!
+    // Ultra-subtle tiny nostril specks lower on the blunt snout
     for (float side : {1.0f, -1.0f}) {
         proj.setup(sdf_, rig.head, rig.hx, rig.hy, rig.hz, kDragonSkullR, kHeadScaleT,
-                   side * 0.135f, -0.055f, 0.45f);
-        SkullDecalPt n0 = proj.map(-0.6f * side, -0.55f);
+                   side * 0.105f, -0.145f, 0.45f);
+        SkullDecalPt n0 = proj.map(0.0f, 0.0f);
         if (!n0.ok || n0.facing < 0.16f) continue;
         float nVis = smoothstep(0.16f, 0.34f, n0.facing);
-        if (faceStyle == 1) {
-            canvas.fillCircle({n0.u, n0.v}, 1.25f, lineCol.withAlpha(nVis * 0.92f));
-        } else {
-            std::vector<SkullDecalPt> nostril;
-            nostril.push_back(proj.map(-1.2f * side, -1.0f));
-            nostril.push_back(proj.map(0.0f, 0.25f));
-            nostril.push_back(proj.map(1.1f * side, 0.85f));
-            drawDecalCurve(canvas, nostril, false, 1.35f, 0.85f / std::max(0.4f, scale),
-                           lineCol.withAlpha(nVis * 0.92f));
-        }
+        canvas.fillCircle({n0.u, n0.v}, 0.78f, pal.nostril.withAlpha(nVis * pal.nostrilAlpha));
     }
 
-    // Expressive Toothless gummy cat-dragon smile / Dance grin / plasma charge roar
-    proj.setup(sdf_, rig.head, rig.hx, rig.hy, rig.hz, kDragonSkullR, kHeadScaleT, 0.0f, -0.32f, 0.55f);
+    // Clean compact gummy smile / Dance D-smile / plasma roar
+    proj.setup(sdf_, rig.head, rig.hx, rig.hy, rig.hz, kDragonSkullR, kHeadScaleT, 0.0f, -0.31f, 0.55f);
     float mVis = smoothstep(0.06f, 0.24f, proj.map(0, 0).facing);
     if (mVis > 0.02f) {
-        if (pose.plasmaGlow > 0.15f) {
-            Path2D glow, core;
-            for (int i = 0; i < 20; ++i) {
-                float a = static_cast<float>(i) / 20.0f * kTau;
-                SkullDecalPt p1 = proj.map(std::cos(a) * 8.6f, 1.0f + std::sin(a) * 4.5f);
-                SkullDecalPt p2 = proj.map(std::cos(a) * 4.8f, 1.0f + std::sin(a) * 2.5f);
-                if (i == 0) { glow.moveTo({p1.u, p1.v}); core.moveTo({p2.u, p2.v}); }
-                else { glow.lineTo({p1.u, p1.v}); core.lineTo({p2.u, p2.v}); }
-            }
-            glow.closePath(); core.closePath();
-            canvas.fillPath(glow, ColorF::fromHex(0x8E52FF, mVis * 0.95f));
-            canvas.fillPath(core, ColorF::fromHex(0xE6FBFF, mVis));
-            // Tiny dragon fang tips visible during roar!
-            for (float side : {1.0f, -1.0f}) {
-                SkullDecalPt f0 = proj.map(side * 4.8f, 3.6f);
-                SkullDecalPt f1 = proj.map(side * 3.8f, 1.2f);
-                SkullDecalPt f2 = proj.map(side * 2.9f, 3.8f);
-                if (f0.ok && f1.ok && f2.ok) {
-                    Path2D fg;
-                    fg.moveTo({f0.u, f0.v}); fg.lineTo({f1.u, f1.v}); fg.lineTo({f2.u, f2.v}); fg.closePath();
-                    canvas.fillPath(fg, ColorF{1, 1, 1, mVis * 0.92f});
-                }
-            }
-        } else if (pose.mouthOpen > 0.2f) {
-            Path2D mouth, tongue;
-            for (int i = 0; i < 20; ++i) {
-                float a = static_cast<float>(i) / 20.0f * kTau;
-                SkullDecalPt pt = proj.map(std::cos(a) * 9.6f, 1.1f + std::sin(a) * 4.1f);
-                if (i == 0) mouth.moveTo({pt.u, pt.v});
-                else mouth.lineTo({pt.u, pt.v});
-                SkullDecalPt tp = proj.map(std::cos(a) * 5.8f, -0.8f + std::sin(a) * 2.2f);
-                if (i == 0) tongue.moveTo({tp.u, tp.v});
-                else tongue.lineTo({tp.u, tp.v});
-            }
-            mouth.closePath();
-            tongue.closePath();
-            canvas.fillPath(mouth, ColorF::fromHex(0x8C3649, mVis));
-            canvas.fillPath(tongue, ColorF::fromHex(0xEC7F96, mVis));
-            // Upper gummy lip outline
-            std::vector<SkullDecalPt> lip;
-            for (int i = 0; i <= 12; ++i) {
-                float u = static_cast<float>(i) / 12.0f;
-                float x = lerpf(-9.8f, 9.8f, u);
-                float y = 2.6f - std::sin(kPi * u) * 0.8f;
-                lip.push_back(proj.map(x, y));
-            }
-            drawDecalCurve(canvas, lip, false, 1.35f, 0.85f / std::max(0.4f, scale), lineCol.withAlpha(mVis));
-        } else if (faceStyle == 1) {
-            // Adorable tiny cat "w" gummy smile
-            std::vector<SkullDecalPt> wSmile;
-            for (int i = 0; i <= 16; ++i) {
-                float u = static_cast<float>(i) / 16.0f;
-                float x = lerpf(-8.0f, 8.0f, u);
-                float y = 1.6f - std::abs(std::sin(kPi * 2.0f * u)) * 2.0f + (u > 0.45f && u < 0.55f ? 0.8f : 0.0f);
-                wSmile.push_back(proj.map(x, y));
-            }
-            drawDecalCurve(canvas, wSmile, false, 1.55f, 0.85f / std::max(0.4f, scale), lineCol.withAlpha(mVis));
-        } else if (faceStyle == 2) {
-            // Sleek confident slight grin
-            std::vector<SkullDecalPt> smirk;
-            for (int i = 0; i <= 14; ++i) {
-                float u = static_cast<float>(i) / 14.0f;
-                float x = lerpf(-10.2f, 10.6f, u);
-                float y = 1.6f + u * 0.8f - std::sin(kPi * u) * 1.5f;
-                smirk.push_back(proj.map(x, y));
-            }
-            drawDecalCurve(canvas, smirk, false, 1.65f, 0.90f / std::max(0.4f, scale), lineCol.withAlpha(mVis));
-        } else {
-            // Signature wide gentle Toothless gummy smile with subtle cheek dimples!
-            std::vector<SkullDecalPt> smile;
-            for (int i = 0; i <= 16; ++i) {
-                float u = static_cast<float>(i) / 16.0f;
-                float x = lerpf(-11.8f, 11.8f, u);
-                float y = 2.6f - std::sin(kPi * u) * 2.6f;
-                smile.push_back(proj.map(x, y));
-            }
-            drawDecalCurve(canvas, smile, false, 1.65f, 0.9f / std::max(0.4f, scale), lineCol.withAlpha(mVis));
-            for (float side : {1.0f, -1.0f}) {
-                std::vector<SkullDecalPt> dimp;
-                dimp.push_back(proj.map(side * 12.2f, 1.8f));
-                dimp.push_back(proj.map(side * 11.4f, 3.4f));
-                drawDecalCurve(canvas, dimp, false, 1.25f, 0.75f / std::max(0.4f, scale), lineCol.withAlpha(mVis * 0.85f));
-            }
-        }
+        drawDragonMouth(canvas, proj, pal, mVis, pose.mouthOpen, pose.plasmaGlow, effectiveScale);
     }
 
     // Loading spinner on forehead
@@ -1116,21 +1446,13 @@ void ToothlessTheme::drawDragonFace(Canvas2D& canvas, const SolvedDragon& rig, c
     }
 }
 
-void ToothlessTheme::renderStateSample(Canvas2D& canvas, DragonState st, float timeSec,
-                                       float yawRad, Vec2 origin, float scale, bool lightFury, float dpiScale,
-                                       float locoProg, float airH, float shScale, float shAlpha, int faceStyle) {
-    double savedStart = actionStart_;
-    actionStart_ = 0.0;
-    DragonPose pose = evalPose(st, timeSec, yawRad, locoProg, airH, shScale, shAlpha);
-    actionStart_ = savedStart;
-    if (st == DragonState::PouncePlasma) { pose.plasmaGlow = 1.0f; pose.pupilSlit = 1.0f; pose.wingSpread = 0.85f; pose.impact = 0.85f; }
-    if (st == DragonState::FlySprint) { pose.wingSpread = 1.0f; pose.wingFlap = 0.20f; }
-    if (st == DragonState::Dance) { pose.wingSpread = 0.96f; pose.notes = 1.0f; pose.hearts = 0.7f; }
-
+void ToothlessTheme::renderSolvedDragon(Canvas2D& canvas, bool bothWingsBehind, const DragonPose& pose,
+                                        Vec2 origin, float scale, bool lightFury, float dpiScale, bool renderParticles) {
     SolvedDragon rig;
     solveDragon(pose, rig);
-    bool hiRes = (scale * dpiScale > 2.2f);
-    buildDragonSdf(rig, pose, scale * dpiScale, hiRes);
+    const float effectiveScale = scale * dpiScale;
+    bool hiRes = (effectiveScale > 2.2f);
+    buildDragonSdf(rig, pose, effectiveScale, hiRes);
 
     canvas.setTransform(Mat2D::scale(dpiScale, dpiScale));
     canvas.pushTransform();
@@ -1139,14 +1461,13 @@ void ToothlessTheme::renderStateSample(Canvas2D& canvas, DragonState st, float t
 
     sdf_.drawShadow(canvas, pose.shadowAlpha, pose.shadowScale, rig.root, hiRes);
 
-    // Depth-sort wings relative to body center; when facing camera (Dance/front view), draw BOTH wings cleanly behind torso!
-    bool bothBehind = (st == DragonState::Dance || std::cos(pose.yaw) > 0.35f);
+    bool bothBehind = (bothWingsBehind || std::cos(pose.yaw) > 0.35f);
     ProjPt shL = project22(rig.chest + rig.bx * 8.0f);
     ProjPt shR = project22(rig.chest - rig.bx * 8.0f);
     float farSide = (shL.depth < shR.depth) ? 1.0f : -1.0f;
     float nearSide = -farSide;
 
-    // Pass 1: Unified die-cut white sticker border (#F6F6F3)
+    // Pass 1: Unified die-cut white sticker border (#F6F6F3).
     drawWing(canvas, rig, pose, farSide, lightFury, true);
     if (bothBehind) drawWing(canvas, rig, pose, nearSide, lightFury, true);
     drawTailFins(canvas, rig, pose, lightFury, true);
@@ -1156,26 +1477,24 @@ void ToothlessTheme::renderStateSample(Canvas2D& canvas, DragonState st, float t
     canvas.fillPath(stickerPath, stickerWhite());
     if (!bothBehind) drawWing(canvas, rig, pose, nearSide, lightFury, true);
 
-    // Pass 2: Far wing -> (near wing if bothBehind) -> tail fins -> body -> dorsal scutes -> face -> (near wing)
+    // Pass 2: Far wing -> (near wing if bothBehind) -> tail fins -> body -> dorsal scutes -> face -> (near wing).
     drawWing(canvas, rig, pose, farSide, lightFury, false);
     if (bothBehind) drawWing(canvas, rig, pose, nearSide, lightFury, false);
     drawTailFins(canvas, rig, pose, lightFury, false);
 
-    ColorF bodyCol = lightFury ? ColorF::fromHex(0xD8E4F6) : ColorF::fromHex(0x14161D);
-    ColorF rimCol = lightFury ? ColorF::fromHex(0x7288AE) : ColorF::fromHex(0x3A4154);
+    ColorF bodyCol = lightFury ? ColorF::fromHex(0xEDF3FC) : ColorF::fromHex(0x14161D);
+    ColorF rimCol = lightFury ? ColorF::fromHex(0x8AA2C8) : ColorF::fromHex(0x3A4154);
     canvas.fillPath(bodyPath, bodyCol);
     if (lightFury) {
-        // Crisp slate silhouette stroke inside white sticker halo so Light Fury never washes out!
-        canvas.strokePath(bodyPath, 1.85f, ColorF::fromHex(0x7288AE, 0.85f), true, true);
+        canvas.strokePath(bodyPath, 1.55f, ColorF::fromHex(0x7E96BE, 0.80f), true, true);
     }
     drawDorsalScutes(canvas, rig, lightFury);
-    drawDragonFace(canvas, rig, pose, scale * dpiScale, lightFury, faceStyle);
+    drawDragonFace(canvas, rig, pose, scale * dpiScale, lightFury);
 
     ProjPt tL = project22(rig.earLTip), tR = project22(rig.earRTip);
     sdf_.drawRim(canvas, rimCol, scale * dpiScale, {tL.x, tL.y}, {tR.x, tR.y});
     if (!bothBehind) drawWing(canvas, rig, pose, nearSide, lightFury, false);
 
-    // Sticker comic FX (cleanly positioned around head/feet, never on eyes!)
     ProjPt head2D = project22(rig.head);
     if (pose.stars > 0.01f) drawOrbiting3DStars(canvas, rig.head, pose.fxPhase, pose.stars, true);
     if (pose.zzz > 0.01f) drawStickerZzz(canvas, {head2D.x, head2D.y}, pose.fxPhase, pose.zzz);
@@ -1190,17 +1509,29 @@ void ToothlessTheme::renderStateSample(Canvas2D& canvas, DragonState st, float t
 
     canvas.popTransform();
 
-    canvas.pushTransform();
-    canvas.concatTransform(Mat2D::translate(origin.x, origin.y));
-    particles_.render(canvas);
-    canvas.popTransform();
+    if (renderParticles) {
+        canvas.pushTransform();
+        canvas.concatTransform(Mat2D::translate(origin.x, origin.y));
+        particles_.render(canvas);
+        canvas.popTransform();
+    }
+}
+
+void ToothlessTheme::renderStateSample(Canvas2D& canvas, DragonState st, float timeSec,
+                                       float yawRad, Vec2 origin, float scale, bool lightFury, float dpiScale,
+                                       float locoProg, float airH, float shScale, float shAlpha) {
+    DragonPose pose = evalPose(st, timeSec, yawRad, locoProg, airH, shScale, shAlpha, 0.0);
+    if (st == DragonState::PouncePlasma) { pose.plasmaGlow = 1.0f; pose.pupilSlit = 1.0f; pose.wingSpread = 0.85f; pose.impact = 0.85f; }
+    if (st == DragonState::FlySprint) { pose.wingSpread = 1.0f; pose.wingFlap = 0.20f; }
+    if (st == DragonState::Dance) { pose.wingSpread = 0.96f; pose.notes = 1.0f; pose.hearts = 0.7f; }
+    renderSolvedDragon(canvas, st == DragonState::Dance, pose, origin, scale, lightFury, dpiScale, false);
 }
 
 void ToothlessTheme::renderCharacter(Canvas2D& canvas, float dpiScale) {
     int side = std::max(256, static_cast<int>(std::ceil(320.0f * scale_)));
     Vec2 origin{side * 0.50f, side * 0.76f};
-    renderStateSample(canvas, state_, animTime_, yaw_, origin, scale_, variantIndex_ == 1, dpiScale,
-                      chaseOut_.stateProgress, chaseOut_.airHeight, chaseOut_.shadowScale, chaseOut_.shadowAlpha);
+    const DragonPose& pose = poseHistInit_ ? currentPose_ : evalPose(state_, animTime_, yaw_);
+    renderSolvedDragon(canvas, state_ == DragonState::Dance, pose, origin, scale_, variantIndex_ == 1, dpiScale, true);
 }
 
 LayerRequest ToothlessTheme::propLayerRequest() const {

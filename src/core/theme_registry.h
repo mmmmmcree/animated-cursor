@@ -18,8 +18,10 @@ struct ThemeEntry {
 class ThemeRegistry {
 public:
     using ExternalPackLoader = std::function<std::unique_ptr<ITheme>(const std::filesystem::path& iniPath, ThemeMetadata& outMeta)>;
+    using ExternalModelLoader = std::function<std::unique_ptr<ITheme>(const std::filesystem::path& modelPath, ThemeMetadata& outMeta)>;
 
     void setExternalPackLoader(ExternalPackLoader loader);
+    void setExternalModelLoader(ExternalModelLoader loader);
     void registerBuiltin(ThemeMetadata meta, std::function<std::unique_ptr<ITheme>()> factory);
 
     void clear();
@@ -33,6 +35,7 @@ public:
 
 private:
     ExternalPackLoader packLoader_;
+    ExternalModelLoader modelLoader_;
     std::vector<ThemeEntry> entries_;
 };
 

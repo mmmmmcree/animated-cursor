@@ -1,8 +1,8 @@
 #pragma once
 
 #include "math_utils.h"
-#include "sdf_rig.h"
 #include "types.h"
+#include <algorithm>
 #include <cstdint>
 
 namespace ac {
@@ -20,7 +20,7 @@ enum class ChaseState : uint8_t {
 struct ChaseProfile {
     Vec2 defaultRestOffset{58.0f, 64.0f}; // Bottom-right home anchor when user offset == (0,0)
     float chaseTrailDist = 44.0f;
-    float wakeDist = 12.0f;
+    float wakeDist = 11.0f;
     float stopDist = 6.5f;
     float walkSpeed = 285.0f;
     float runSpeed = 920.0f;
@@ -52,11 +52,11 @@ struct ChaseProfile {
     float focusAvoidRadiusX = 48.0f;
     float focusAvoidRadiusY = 42.0f;
 
-    // V2S-CB continuous dynamics & hysteresis parameters.
+    // Architecture C geodesic pursuit & hysteresis parameters.
     float omegaVel = 14.0f;
-    float aBrake = 2150.0f;
-    float omegaSettle = 9.2f;
-    float kFeedForward = 0.76f;
+    float aBrake = 2950.0f;
+    float omegaSettle = 12.0f;
+    float kFeedForward = 0.90f;
     float farBoostStart = 980.0f;
     float farBoostEnd = 1750.0f;
     float farBoostMax = 0.65f;
@@ -78,7 +78,7 @@ struct ChaseProfile {
         ChaseProfile p;
         p.defaultRestOffset = {62.0f, 68.0f};
         p.chaseTrailDist = 44.0f;
-        p.wakeDist = 12.0f;
+        p.wakeDist = 11.0f;
         p.stopDist = 7.5f;
         p.walkSpeed = 355.0f;
         p.runSpeed = 1140.0f;
@@ -106,9 +106,9 @@ struct ChaseProfile {
         p.farBoostEnd = 1500.0f;
         p.farBoostMax = 0.95f;
         p.omegaVel = 14.8f;
-        p.aBrake = 3250.0f;
-        p.omegaSettle = 13.0f;
-        p.kFeedForward = 0.76f;
+        p.aBrake = 3350.0f;
+        p.omegaSettle = 13.5f;
+        p.kFeedForward = 0.92f;
         p.dpiSmoothTau = 0.12f;
         p.avoidBandSafe = 1.03f;
         p.avoidBandInf = 1.85f;
@@ -123,11 +123,21 @@ struct ChaseProfile {
         return p;
     }
 
+    static ChaseProfile dog() {
+        ChaseProfile p = cat();
+        p.defaultRestOffset = {64.0f, 70.0f};
+        p.walkSpeed = 365.0f;
+        p.runSpeed = 1160.0f;
+        p.pounceArcHeight = 40.0f;
+        p.strideLength = 152.0f;
+        return p;
+    }
+
     static ChaseProfile toothless() {
         ChaseProfile p;
         p.defaultRestOffset = {70.0f, 72.0f};
         p.chaseTrailDist = 50.0f;
-        p.wakeDist = 12.0f;
+        p.wakeDist = 11.0f;
         p.stopDist = 7.5f;
         p.walkSpeed = 370.0f;
         p.runSpeed = 1180.0f;
@@ -155,9 +165,9 @@ struct ChaseProfile {
         p.focusAvoidRadiusX = 62.0f;
         p.focusAvoidRadiusY = 50.0f;
         p.omegaVel = 14.5f;
-        p.aBrake = 3100.0f;
-        p.omegaSettle = 12.4f;
-        p.kFeedForward = 0.76f;
+        p.aBrake = 3250.0f;
+        p.omegaSettle = 12.8f;
+        p.kFeedForward = 0.90f;
         p.farBoostStart = 980.0f;
         p.farBoostEnd = 1560.0f;
         p.farBoostMax = 0.85f;
@@ -178,7 +188,7 @@ struct ChaseProfile {
         ChaseProfile p;
         p.defaultRestOffset = {66.0f, 86.0f};
         p.chaseTrailDist = 46.0f;
-        p.wakeDist = 12.0f;
+        p.wakeDist = 11.0f;
         p.stopDist = 6.5f;
         p.walkSpeed = 340.0f;
         p.runSpeed = 1080.0f;
@@ -206,9 +216,9 @@ struct ChaseProfile {
         p.focusAvoidRadiusX = 54.0f;
         p.focusAvoidRadiusY = 64.0f;
         p.omegaVel = 14.4f;
-        p.aBrake = 2950.0f;
+        p.aBrake = 3050.0f;
         p.omegaSettle = 12.6f;
-        p.kFeedForward = 0.76f;
+        p.kFeedForward = 0.90f;
         p.farBoostStart = 960.0f;
         p.farBoostEnd = 1520.0f;
         p.farBoostMax = 0.85f;
@@ -233,9 +243,9 @@ struct ChaseProfile {
         p.decelRate = 3150.0f;
         p.pounceMaxSpeed = 1660.0f;
         p.omegaVel = 14.6f;
-        p.aBrake = 3050.0f;
+        p.aBrake = 3150.0f;
         p.omegaSettle = 12.8f;
-        p.kFeedForward = 0.76f;
+        p.kFeedForward = 0.90f;
         p.farBoostMax = 0.88f;
         p.omegaYaw = 15.0f;
         p.facingFlipDeadband = 48.0f;
@@ -249,7 +259,7 @@ struct ChaseProfile {
         ChaseProfile p;
         p.defaultRestOffset = {60.0f, 70.0f};
         p.chaseTrailDist = 42.0f;
-        p.wakeDist = 12.0f;
+        p.wakeDist = 11.0f;
         p.stopDist = 7.5f;
         p.walkSpeed = 305.0f;
         p.runSpeed = 960.0f;
@@ -277,10 +287,10 @@ struct ChaseProfile {
         p.focusAvoidRadiusX = 52.0f;
         p.focusAvoidRadiusY = 46.0f;
         p.omegaVel = 13.6f;
-        p.aBrake = 2550.0f;
+        p.aBrake = 2900.0f;
         p.omegaSettle = 11.6f;
-        p.kFeedForward = 0.68f;
-        p.farBoostStart = 920.0f;
+        p.kFeedForward = 0.88f;
+        p.farBoostStart = 960.0f;
         p.farBoostEnd = 1480.0f;
         p.farBoostMax = 0.75f;
         p.avoidBandSafe = 1.03f;
@@ -378,6 +388,9 @@ struct ChaseOutput {
     Vec2 moveDir{-1.0f, 0.0f};
 };
 
+// Architecture C: Analytic tangent-arc geodesic around the cursor focus disk,
+// exact circle-box feasible anchor projection, relative-frame low-lag pursuit,
+// and zero-curl radial CBF shield.
 class ChaseController {
 public:
     explicit ChaseController(ChaseProfile profile = {});
@@ -392,27 +405,70 @@ public:
     const ChaseOutput& lastOutput() const { return out_; }
 
 private:
-    struct DirectFollowParams {
+    struct FrameMetrics {
         float dt = 0.0f;
+        float k = 1.0f;
+        float k2 = 1.0f;
+        float safeDpi = 1.0f;
         float sCur = 1.0f;
         float sEff = 1.0f;
-        float safeDpi = 1.0f;
+        float sResp = 1.0f;
+        float rx = 50.0f;
+        float ry = 50.0f;
         float focusScale = 1.0f;
-        bool cursorMoving = false;
+        float restSettleSec = 0.18f;
+        float omegaSettleEff = 12.0f;
+        float omegaYawEff = 12.0f;
+        float minStrideHzEff = 1.8f;
+        float maxStrideHzEff = 4.6f;
         bool customOffset = false;
+        bool cursorMoving = false;
+        bool isTeleportDelta = false;
+        Vec2 boxMinQ{};
+        Vec2 boxMaxQ{};
+    };
+
+    struct GeodesicPlan {
+        Vec2 dirPx{};
+        float distPx = 0.0f;
+        float effectiveR = 1.0f;
+        bool obstructed = false;
+    };
+
+    struct OutputEvents {
+        float squashY = 1.0f;
+        float shadowScale = 1.0f;
+        float shadowAlpha = 1.0f;
+        float stateProgress = 0.0f;
+        bool atHome = false;
+        bool justStartedPounce = false;
+        bool justLaunchedAir = false;
+        bool justLanded = false;
+        bool justSkidded = false;
     };
 
     bool isInsideMonitor(Vec2 p, const RectI& rect, float s) const;
     Vec2 clampToMonitor(Vec2 p, const RectI& rect, float s) const;
     Vec2 clampPosForMotion(Vec2 p, const RectI& rect, float s) const;
-    Vec2 computeRestTarget(const ChaseInput& in, float sCur, float dt, bool updateHysteresis);
-    float normalizedFocusDist(Vec2 footPos, Vec2 cursorPos, float s) const;
-    Vec2 pushOutsideFocusZone(Vec2 footPos, Vec2 cursorPos, const RectI& rect, float s,
-                              float radiusScale, float preferSide) const;
-    Vec2 applyCurlBarrier(Vec2 vCmd, Vec2 curVel, Vec2 pos, Vec2 goal, Vec2 cursorPos, float sCur, float focusScale, float speedScale = 1.0f);
-    void integrateExactVelocity(Vec2 vDes, float omega, float dt, const RectI& rect, float sCur);
+    Vec2 toQ(Vec2 footPos, Vec2 cursorPos, const FrameMetrics& fm) const;
+    Vec2 fromQ(Vec2 q, Vec2 cursorPos, const FrameMetrics& fm) const;
+    void computeMonitorBoxQ(const RectI& rect, Vec2 cursorPos, const FrameMetrics& fm,
+                            Vec2& outMinQ, Vec2& outMaxQ) const;
+    Vec2 projectOutsideDiskInBox(Vec2 qDes, float radius, Vec2 boxMin, Vec2 boxMax,
+                                 float prevTheta, bool hasPrev, float& outTheta) const;
+    GeodesicPlan planGeodesicAroundDisk(Vec2 q, Vec2 qGoal, float radius,
+                                        Vec2 boxMin, Vec2 boxMax,
+                                        float& detourSide, bool& detourLatched,
+                                        const FrameMetrics& fm) const;
+    Vec2 computeRestTarget(const ChaseInput& in, const FrameMetrics& fm, bool updateHysteresis);
+    Vec2 computeGoalAnchor(const ChaseInput& in, const FrameMetrics& fm, Vec2 restTarget);
+    void updateGaitAndOrientation(const ChaseInput& in, const FrameMetrics& fm,
+                                  Vec2 goalTarget, float runMax, float walkMax, float pounceMaxSp,
+                                  bool atHome, bool allowTargetAim);
+    ChaseOutput finalizeOutput(const ChaseInput& in, const FrameMetrics& fm,
+                               Vec2 goalTarget, float runMax, const OutputEvents& ev);
     void steerYawExact(float desiredYaw, float omega, float dt);
-    ChaseOutput stepDirectFollow(const ChaseInput& in, const DirectFollowParams& params);
+    ChaseOutput stepDirectFollow(const ChaseInput& in, const FrameMetrics& fm);
 
     ChaseProfile profile_{};
     ChaseState state_ = ChaseState::Idle;
@@ -420,23 +476,39 @@ private:
     Vec2 vel_{};
     Vec2 accel_{};
 
-    // One-Euro cursor velocity estimator + dt-invariant motion anchor.
-    Vec2 cursorVelSmooth_{};
-    Vec2 cursorVelDeriv_{};
-    Vec2 prevCursorVelRaw_{};
+    // Fast exponential cursor velocity estimator & motion anchor.
+    Vec2 prevCursorPos_{};
+    bool hasPrevCursorPos_ = false;
+    Vec2 cursorVel_{};
     Vec2 stillAnchor_{};
     Vec2 lastMoveDir_{-0.7071f, -0.7071f};
     float cursorStillTimer_ = 0.0f;
     float homeBlend_ = 1.0f;
     float dpiScaleSmooth_ = 1.0f;
 
-    // Border-hysteretic rest anchor state.
+    // Border-hysteretic rest anchor & anchor angle continuity.
     int restFlipX_ = 1;
     int restFlipY_ = 1;
     Vec2 restOffsetSmooth_{};
     bool restOffsetInit_ = false;
-    float trailAngle_ = -2.35619f;
+    float lastAnchorTheta_ = 0.7854f;
+    bool hasLastAnchorTheta_ = false;
 
+    // Geodesic detour state (Chase & Direct).
+    float detourSide_ = 1.0f;
+    bool detourLatched_ = false;
+
+    float directTheta_ = 0.7854f;
+    float directThetaVel_ = 0.0f;
+    float directRho_ = 1.25f;
+    float directRhoVel_ = 0.0f;
+    float directAvoidSide_ = 1.0f;
+    bool directOrbitLatched_ = false;
+    float lastDirectGoalTheta_ = 0.7854f;
+    bool directTrailActive_ = false;
+    bool wasDirectFollow_ = false;
+
+    // State machine & gait state.
     float stateTime_ = 0.0f;
     float runTimer_ = 0.0f;
     float runDistAccum_ = 0.0f;
@@ -447,6 +519,7 @@ private:
     float gaitWeight_ = 0.0f;
     float gaitVel_ = 0.0f;
 
+    // 3D yaw & sprite facing hysteresis.
     float facingYaw3D_ = -45.0f * (kPi / 180.0f);
     float yawVel3D_ = 0.0f;
     float facingX_ = -0.35f;
@@ -457,19 +530,6 @@ private:
 
     float bodyLean_ = 0.0f;
     float airHeight_ = 0.0f;
-
-    float avoidSide_ = 1.0f;
-    bool orbitLatched_ = false;
-    float prevRho_ = 2.0f;
-
-    float directTheta_ = 0.7854f;
-    float directThetaVel_ = 0.0f;
-    float directRho_ = 1.35f;
-    float directRhoVel_ = 0.0f;
-    float directAvoidSide_ = 1.0f;
-    bool directOrbitLatched_ = false;
-    bool directTrailActive_ = false;
-    bool wasDirectFollow_ = false;
 
     // C1-matched Cubic Hermite pounce state.
     Vec2 pounceStart_{};

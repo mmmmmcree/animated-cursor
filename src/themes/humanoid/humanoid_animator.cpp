@@ -38,6 +38,17 @@ void HumanoidAnimator::reset() {
     tailSwingDyn_.reset(0.0f);
     wingFlapDyn_.reset(0.0f);
     prevHeadYawRad_ = 0.0f;
+    hairChain_.reset();
+    tailChain_.reset();
+    wingChain_.reset();
+    pendingChainKick_ = 0.0f;
+    eyeLookX_ = 0.0f;
+    eyeLookY_ = 0.0f;
+    blinkTimer_ = facialRng_.range(2.6f, 5.2f);
+    blinkPhase_ = -1.0f;
+    blinkDoublePending_ = false;
+    blinkDoubleGap_ = 0.0f;
+    blushAlpha_ = 0.0f;
     curPose_ = HumanoidPose::Idle;
     prevPose_ = HumanoidPose::Idle;
     usingSideView_ = false;
@@ -305,6 +316,104 @@ HumanoidAnimOutput HumanoidAnimator::step(const ChaseOutput& chase, HumanoidExpr
     const float wingFlapRad = clampf(wingFlapDyn_.step(wingTarget, dt), -0.34f, 0.34f);
     const float wingScaleX = clampf(1.0f - 0.10f * std::abs(std::sin(wingFlapRad)), 0.88f, 1.02f);
 
+    // Step 4-node deformable spring chains for back hair, tail, and wings.
+    const float chainKick = pendingChainKick_;
+    pendingChainKick_ = 0.0f;
+    const float bounceDrive = (chase.strideBounce - 0.5f) * chase.gaitWeight * 0.25f;
+    const float hairDrive = clampf(
+        (-chase.velocity.x * 0.00048f - chase.acceleration.x * 0.000035f) / safeSpeed -
+        headYawVel * 0.032f + hairSwingRad * 1.15f + chainKick * 0.18f,
+        -2.2f, 2.2f);
+    const float tailDrive = clampf(
+        tailWagRad * 1.65f + (-chase.velocity.x * 0.00055f) / safeSpeed +
+        bounceDrive + (chase.justLanded ? 0.35f : 0.0f) + (chase.justSkidded ? -0.45f : 0.0f) +
+        chainKick * 0.24f,
+        -2.2f, 2.2f);
+    const float wingDrive = clampf(
+        wingFlapRad * 1.55f + (chase.justLaunchedAir ? 0.40f : 0.0f) +
+        (chase.justLanded ? -0.32f : 0.0f) + chainKick * 0.16f,
+        -2.2f, 2.2f);
+    hairChain_.step(hairDrive, timeSec * 2.8f, dt, 78.0f, 7.2f);
+    tailChain_.step(tailDrive, timeSec * 3.2f + 1.1f, dt, 96.0f, 7.6f);
+    wingChain_.step(wingDrive, timeSec * 2.5f + 2.2f, dt, 112.0f, 8.4f);
+
+    // Live facial expression layering: smooth cursor gaze, organic blinks, lid modes, blush pulse.
+    FacialLidMode lidMode = FacialLidMode::Normal;
+    if (expr == HumanoidExpr::HappyPet || expr == HumanoidExpr::Excited) {
+        lidMode = FacialLidMode::HappyArc;
+    } else if (expr == HumanoidExpr::Drowsy) {
+        lidMode = FacialLidMode::Drowsy;
+    } else if (expr == HumanoidExpr::Sleep) {
+        lidMode = FacialLidMode::ClosedSleep;
+    } else if (expr == HumanoidExpr::Shock || expr == HumanoidExpr::Petrified) {
+        lidMode = FacialLidMode::WideShock;
+    }
+
+    float targetLookX = clampf(lx * 0.92f, -1.0f, 1.0f);
+    float targetLookY = clampf(ly * 0.85f, -1.0f, 1.0f);
+    if (expr == HumanoidExpr::Sleep) {
+        targetLookX = 0.0f;
+        targetLookY = 0.0f;
+    } else if (expr == HumanoidExpr::Drowsy) {
+        targetLookX *= 0.45f;
+        targetLookY = clampf(targetLookY * 0.40f + 0.15f, -1.0f, 1.0f);
+    }
+    const float gazeLerp = expSmoothing(14.0f, dt);
+    eyeLookX_ = lerpf(eyeLookX_, targetLookX, gazeLerp);
+    eyeLookY_ = lerpf(eyeLookY_, targetLookY, gazeLerp);
+
+    constexpr float kBlinkDuration = 0.14f;
+    float blinkClose = 0.0f;
+    if (lidMode == FacialLidMode::ClosedSleep || lidMode == FacialLidMode::HappyArc) {
+        blinkClose = 1.0f;
+        blinkPhase_ = -1.0f;
+        blinkDoublePending_ = false;
+    } else if (lidMode == FacialLidMode::WideShock) {
+        blinkClose = 0.0f;
+        blinkPhase_ = -1.0f;
+        blinkDoublePending_ = false;
+    } else {
+        if (blinkPhase_ >= 0.0f) {
+            blinkPhase_ += dt;
+            if (blinkPhase_ >= kBlinkDuration) {
+                blinkPhase_ = -1.0f;
+                if (blinkDoublePending_) {
+                    blinkDoublePending_ = false;
+                    blinkDoubleGap_ = facialRng_.range(0.09f, 0.15f);
+                } else {
+                    blinkTimer_ = facialRng_.range(2.6f, 5.2f);
+                }
+            } else {
+                const float u = clampf(blinkPhase_ / kBlinkDuration, 0.0f, 1.0f);
+                blinkClose = smoothstep(0.0f, 0.38f, u) * (1.0f - smoothstep(0.52f, 1.0f, u));
+            }
+        } else if (blinkDoubleGap_ > 0.0f) {
+            blinkDoubleGap_ -= dt;
+            if (blinkDoubleGap_ <= 0.0f) {
+                blinkPhase_ = 0.0f;
+            }
+        } else {
+            blinkTimer_ -= dt;
+            if (blinkTimer_ <= 0.0f) {
+                blinkPhase_ = 0.0f;
+                blinkDoublePending_ = (facialRng_.nextFloat() < 0.22f);
+            }
+        }
+        if (lidMode == FacialLidMode::Drowsy) {
+            blinkClose = std::max(0.48f, blinkClose);
+        }
+    }
+
+    float targetBlush = 0.0f;
+    if (expr == HumanoidExpr::HappyPet) {
+        targetBlush = 0.78f + 0.14f * std::sin(timeSec * 5.2f);
+    } else if (expr == HumanoidExpr::Excited) {
+        targetBlush = 0.52f + 0.12f * std::sin(timeSec * 6.0f);
+    } else if (expr == HumanoidExpr::Smug) {
+        targetBlush = 0.36f + 0.08f * std::sin(timeSec * 3.4f);
+    }
+    blushAlpha_ = clampf(lerpf(blushAlpha_, targetBlush, expSmoothing(6.5f, dt)), 0.0f, 1.0f);
+
     float targetDesat = (hasPetrifiedDesat && expr == HumanoidExpr::Petrified) ? 0.90f : 0.0f;
     float desat = clampf(desatDyn_.step(targetDesat, dt), 0.0f, 1.0f);
 
@@ -342,6 +451,10 @@ HumanoidAnimOutput HumanoidAnimator::step(const ChaseOutput& chase, HumanoidExpr
     out.tailScaleMul = tailScaleMul;
     out.wingFlapRad = wingFlapRad;
     out.wingScaleX = wingScaleX;
+    out.facial = FacialAnimState{eyeLookX_, eyeLookY_, blinkClose, lidMode, blushAlpha_};
+    out.hairChain = hairChain_;
+    out.tailChain = tailChain_;
+    out.wingChain = wingChain_;
 
     // 1D per-row spine breath, hair-lag bend, head-neck sway & pitch taper (HD only).
     if (!isPixel) {
@@ -380,6 +493,8 @@ HumanoidAnimOutput HumanoidAnimator::step(const ChaseOutput& chase, HumanoidExpr
                       headPitchDyn_.isSettled(targetHeadPitch, 0.012f, 0.04f) &&
                       bodyPitchDyn_.isSettled(targetBodyPitch, 0.012f, 0.04f) &&
                       desatDyn_.isSettled(targetDesat, 0.01f, 0.04f) &&
+                      blinkPhase_ < 0.0f &&
+                      blinkDoubleGap_ <= 0.0f &&
                       hopLift < 0.15f &&
                       expr != HumanoidExpr::Excited &&
                       expr != HumanoidExpr::HappyPet &&

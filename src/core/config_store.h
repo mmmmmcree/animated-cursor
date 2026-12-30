@@ -31,7 +31,7 @@ private:
 };
 
 struct AppConfig {
-    std::string themeId = "anya";
+    std::string themeId = "cat";
     int variantIndex = 0;
     std::string cosplayOutfit;
     std::string cosplayHeadwear;

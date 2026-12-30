@@ -56,6 +56,7 @@ StrokeGlyph lookupGlyph(char ch) {
     switch (ch) {
     case 'M': return {10.6f, {{{{0.2f, 10.3f}, {0.9f, 0.1f}, {4.7f, 6.6f}, {8.5f, -0.3f}, {9.5f, 10.0f}}}}};
     case 'E': return {6.6f, {{{{6.3f, 0.2f}, {0.5f, 0.0f}, {0.0f, 9.8f}, {6.6f, 10.1f}}}, {{{-0.3f, 5.1f}, {5.3f, 4.6f}}}}};
+    case 'F': return {6.4f, {{{{6.1f, 0.2f}, {0.5f, 0.0f}, {0.1f, 10.1f}}}, {{{-0.2f, 5.1f}, {5.0f, 4.7f}}}}};
     case 'O': return {9.4f, {{{{5.4f, -0.2f}, {1.5f, 0.9f}, {-0.1f, 5.2f}, {1.8f, 9.4f}, {5.2f, 10.1f}, {8.8f, 8.0f}, {9.3f, 4.0f}, {7.3f, 0.6f}, {4.0f, 0.1f}}}}};
     case 'W': return {12.0f, {{{{0.0f, -0.2f}, {2.8f, 10.1f}, {6.0f, 2.6f}, {8.9f, 9.8f}, {12.1f, -0.6f}}}}};
     case '!': return {1.2f, {{{{0.9f, -0.9f}, {0.4f, 6.3f}}}, {{{0.1f, 9.7f}, {0.4f, 10.0f}}}}};
@@ -205,9 +206,9 @@ int SdfRigEngine::addEllipsoid(uint8_t part, const Vec3& pos,
     return addCovEllipsoid(part, pos, cxx, cxy, cxz, cyy, cyz, czz, floorY, hasFloor);
 }
 
-void SdfRigEngine::addPartGroup(uint8_t part, int first, int last, int rimMode) {
+void SdfRigEngine::addPartGroup(uint8_t part, int first, int last, int rimMode, float blendK) {
     if (part >= kPartCount || first < 0 || last < first || last >= count_) return;
-    groups_.push_back({part, first, last, rimMode});
+    groups_.push_back({part, first, last, rimMode, blendK});
 }
 
 void SdfRigEngine::computeSupport(int dirStep) {
@@ -410,6 +411,12 @@ void SdfRigEngine::buildField(float scale, int dirStep, float rootY, float upFac
             partUsed_[g.part] = true;
             std::fill_n(f.data(), total, kSdfFar);
         }
+        if (g.blendK > 0.0f) {
+            for (int u = g.first; u <= g.last; ++u) {
+                capsuleMinTo(f, u, u, dirStep, g.blendK, 0.0f);
+            }
+            continue;
+        }
         int end = std::max(g.last, g.first + 1);
         bool isLimb = (g.rimMode == 1 && g.part != kPartTail);
         for (int u = g.first; u < end; ++u) {
@@ -606,15 +613,20 @@ float SdfRigEngine::depthAt(float x, float y, uint32_t excludePartMask) const {
     float best = -1e9f;
     for (int a = 0; a < count_; ++a) {
         if ((excludePartMask >> part_[a]) & 1u) continue;
-        float dx = x - sx_[a];
-        float dy = y - sy_[a];
-        if (dx * dx + dy * dy > maxR2_[a]) continue;
-        float u = 1.0f - (dx * dx * iXX_[a] + 2.0f * dx * dy * iXY_[a] + dy * dy * iYY_[a]);
-        if (u <= 0.0f) continue;
-        float z = sz_[a] + dKX_[a] * dx + dKY_[a] * dy + std::sqrt(u * dC_[a]);
+        const float z = atomDepthAt(a, x, y);
         if (z > best) best = z;
     }
     return best;
+}
+
+float SdfRigEngine::atomDepthAt(int atomIdx, float x, float y) const {
+    if (atomIdx < 0 || atomIdx >= count_) return -1e9f;
+    const float dx = x - sx_[atomIdx];
+    const float dy = y - sy_[atomIdx];
+    if (dx * dx + dy * dy > maxR2_[atomIdx]) return -1e9f;
+    const float u = 1.0f - (dx * dx * iXX_[atomIdx] + 2.0f * dx * dy * iXY_[atomIdx] + dy * dy * iYY_[atomIdx]);
+    if (u <= 0.0f) return -1e9f;
+    return sz_[atomIdx] + dKX_[atomIdx] * dx + dKY_[atomIdx] * dy + std::sqrt(u * dC_[atomIdx]);
 }
 
 void SdfRigEngine::drawShadow(Canvas2D& canvas, float shadowAlpha, float shadowScale,
@@ -656,12 +668,14 @@ void SdfRigEngine::drawShadow(Canvas2D& canvas, float shadowAlpha, float shadowS
         float off = lerpf(-4.5f, 4.5f, static_cast<float>(l) / static_cast<float>(layers - 1));
         path.clear();
         for (const auto& g : groups_) {
-            int pStep = (g.part >= kPartEarL && g.last > g.first) ? (g.last - g.first)
+            const bool solo = (g.blendK > 0.0f);
+            int pStep = solo ? 1
+                        : (g.part >= kPartEarL && g.last > g.first) ? (g.last - g.first)
                         : (g.first == g.last) ? 1
                         : (g.part == kPartTail) ? 2 : 1;
-            int end = std::max(g.last, g.first + 1);
+            int end = solo ? (g.last + 1) : std::max(g.last, g.first + 1);
             for (int r = g.first; r < end; r += pStep) {
-                int r2 = std::min(r + pStep, g.last);
+                int r2 = solo ? r : std::min(r + pStep, g.last);
                 size_t b1 = static_cast<size_t>(r) * kDirs;
                 size_t b2 = static_cast<size_t>(r2) * kDirs;
                 float o1 = off * (0.55f + std::max(0.0f, worldY_[r]) / 38.0f);
@@ -819,6 +833,8 @@ void SkullDecalProjector::setup(const SdfRigEngine& engine, const Vec3& head,
     skullR = radii;
     headScale = headSc;
     depthBias = bias;
+    occluderAtom = -1;
+    occluderBias = 1.2f;
 
     Vec3 d{std::sin(az) * std::cos(el), std::sin(el), std::cos(az) * std::cos(el)};
     float s = 1.0f / std::sqrt((d.x / radii.x) * (d.x / radii.x) +
@@ -849,6 +865,9 @@ SkullDecalPt SkullDecalProjector::map(float dx, float dy) const {
     Vec3 wp = headPos + axX * p.x + axY * p.y + axZ * p.z;
     ProjPt q = project22(wp);
     bool ok = (facing > 0.06f) && (rig->depthAt(q.x, q.y, 1u << kPartSkull) < q.depth + depthBias);
+    if (ok && occluderAtom >= 0 && rig->atomDepthAt(occluderAtom, q.x, q.y) > q.depth + occluderBias) {
+        ok = false;
+    }
     return {q.x, q.y, facing, ok};
 }
 

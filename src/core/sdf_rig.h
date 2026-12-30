@@ -106,6 +106,7 @@ struct RigPartGroup {
     int first = 0;
     int last = 0;
     int rimMode = 0; // 0=none, 1=limb/tail, 2=skull, 3=ear
+    float blendK = 0.0f; // >0 stamps each atom solo with smooth-min instead of chaining convex hulls
 };
 
 // Reusable smooth-min SDF ellipsoid rig engine with Marching Squares contours,
@@ -128,7 +129,7 @@ public:
                      float rx, float ry, float rz,
                      float floorY = 0.0f, bool hasFloor = false);
 
-    void addPartGroup(uint8_t part, int first, int last, int rimMode);
+    void addPartGroup(uint8_t part, int first, int last, int rimMode, float blendK = 0.0f);
 
     void computeSupport(int dirStep);
 
@@ -141,6 +142,10 @@ public:
                          int smoothPasses, Path2D& outPath,
                          const std::array<int, 4>* bbox = nullptr) const;
 
+    void extractLoops(const std::vector<float>& field, float isoLevel, int smoothPasses,
+                      std::vector<std::vector<Vec2>>& outLoops,
+                      const std::array<int, 4>* bbox = nullptr) const;
+
     void drawShadow(Canvas2D& canvas, float shadowAlpha, float shadowScale,
                     const Vec3& rootPos, bool hiRes) const;
 
@@ -148,6 +153,7 @@ public:
                  Vec2 earTipL2D, Vec2 earTipR2D) const;
 
     float depthAt(float x, float y, uint32_t excludePartMask) const;
+    float atomDepthAt(int atomIdx, float x, float y) const;
 
     int atomCount() const { return count_; }
     const std::vector<float>& combinedField() const { return combined_; }
@@ -162,9 +168,6 @@ private:
     void initGrid(float scale);
     void capsuleMinTo(std::vector<float>& field, int a, int b, int dirStep, float smoothK, float shrink = 0.0f);
     void boxSmooth(std::vector<float>& field, int passes, const std::array<int, 4>* bbox = nullptr);
-    void extractLoops(const std::vector<float>& field, float isoLevel, int smoothPasses,
-                      std::vector<std::vector<Vec2>>& outLoops,
-                      const std::array<int, 4>* bbox = nullptr) const;
     std::array<int, 4> partBBox(uint8_t part) const;
 
     int count_ = 0;
@@ -214,6 +217,8 @@ struct SkullDecalProjector {
     Vec3 skullR{26, 20, 21.5f};
     float headScale = 0.8f;
     float depthBias = 0.3f;
+    int occluderAtom = -1;
+    float occluderBias = 1.2f;
     Vec3 originLocal{};
     Vec3 tangentU{};
     Vec3 tangentV{};

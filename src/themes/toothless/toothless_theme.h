@@ -22,6 +22,7 @@ public:
         Sit,
         Loading,
         Sleep,
+        Wake,
         PouncePlasma,
         Dance,
         DragOrb,
@@ -56,8 +57,7 @@ public:
     // Contact-sheet helper
     void renderStateSample(Canvas2D& canvas, DragonState st, float timeSec,
                            float yawRad, Vec2 origin, float scale, bool lightFury, float dpiScale = 1.0f,
-                           float locoProg = 0.5f, float airH = -1.0f, float shScale = -1.0f, float shAlpha = -1.0f,
-                           int faceStyle = 0);
+                           float locoProg = 0.5f, float airH = -1.0f, float shScale = -1.0f, float shAlpha = -1.0f);
     void renderPlasmaOrbSample(Canvas2D& canvas, Vec2 center, float scale, float timeSec, float dpiScale = 1.0f);
 
 private:
@@ -116,8 +116,40 @@ private:
         float kx = 1.0f, sq = 1.0f;
     };
 
+    struct FootLock {
+        float x = 0.0f, z = 0.0f, y = 0.0f;
+        float bx = 0.0f, bz = 0.0f, by = 0.0f;
+        float rx = 0.0f, rz = 0.0f, h = 0.0f;
+        bool down = true;
+        bool stepping = false;
+        float stepU = 0.0f, stepDur = 0.14f;
+        float stepStartX = 0.0f, stepStartZ = 0.0f;
+        bool hasStepTarget = false;
+        float stepTargetX = 0.0f, stepTargetZ = 0.0f;
+        float stepH = 4.0f;
+    };
+
+    struct BlendState {
+        bool active = false;
+        float dur = 0.16f;
+        float t = 0.0f;
+        bool fresh = false;
+    };
+
+    static constexpr size_t kDragonBlendFields = 44;
+    static void packDragonBlend(const DragonPose& p, std::array<float, kDragonBlendFields>& out);
+    static void unpackDragonBlend(const std::array<float, kDragonBlendFields>& v, DragonPose& p);
+    static bool isSlowDragonChannel(size_t idx);
+
     DragonPose evalPose(DragonState st, float t, float yawRad,
-                        float locoProg = 0.5f, float airH = -1.0f, float shScale = -1.0f, float shAlpha = -1.0f) const;
+                        float locoProg = 0.5f, float airH = -1.0f, float shScale = -1.0f, float shAlpha = -1.0f,
+                        double actionStartOverride = -1.0) const;
+    void renderSolvedDragon(Canvas2D& canvas, bool bothWingsBehind, const DragonPose& pose,
+                            Vec2 origin, float scale, bool lightFury, float dpiScale, bool renderParticles);
+    void applyPoseBlend(DragonPose& pose, float dt);
+    void updateFootLocks(DragonPose& pose, float dt, bool forceAir, float airH);
+    void updateInertia(DragonPose& pose, float dt, Vec2 targetXZ);
+    void startState(DragonState next, float blendDur);
     void solveDragon(const DragonPose& pose, SolvedDragon& out) const;
     void buildDragonSdf(const SolvedDragon& rig, const DragonPose& pose, float scale, bool hiRes);
     void drawWing(Canvas2D& canvas, const SolvedDragon& rig, const DragonPose& pose,
@@ -126,7 +158,7 @@ private:
                       bool lightFury, bool stickerOnly) const;
     void drawDorsalScutes(Canvas2D& canvas, const SolvedDragon& rig, bool lightFury) const;
     void drawDragonFace(Canvas2D& canvas, const SolvedDragon& rig, const DragonPose& pose,
-                        float scale, bool lightFury, int faceStyle = 0) const;
+                        float effectiveScale, bool lightFury) const;
 
     int variantIndex_ = 0; // 0=Night Fury (Toothless), 1=Light Fury
     float scale_ = 1.0f;
@@ -145,12 +177,18 @@ private:
 
     Vec2 cursorPos_{};
     Vec2 charWorldPos_{};
+    Vec2 rootXZ_{};
+    Vec2 rootVelXZ_{};
+    Vec2 petFocusScreen_{};
+    bool petFocusActive_ = false;
     float yaw_ = -45.0f * (kPi / 180.0f);
     float yawVel_ = 0.0f;
     float animTime_ = 0.0f;
     float stridePhase_ = 0.0f;
     float wingFlapPhase_ = 0.0f;
     float speed_ = 0.0f;
+    float idleQuietSec_ = 0.0f;
+    float wakeTimer_ = 0.0f;
     float blinkTimer_ = 2.8f;
     float spinPhase_ = 0.0f;
 
@@ -159,8 +197,25 @@ private:
     double actionStart_ = -10.0;
     double actionUntil_ = -10.0;
     double nextSleepSmoke_ = 0.0;
-    WheelAxisAnimator flip_;
-    WheelAxisAnimator twirl_;
+    ContinuousWheelDrive flipDrive_;
+    ContinuousWheelDrive twirlDrive_;
+
+    // Cat-grade pose blender, 4-foot ground locks & 4-substep spine/tail inertia + gaze.
+    std::array<float, kDragonBlendFields> prevPose_{};
+    std::array<float, kDragonBlendFields> prevPrevPose_{};
+    std::array<float, kDragonBlendFields> blendDelta_{};
+    std::array<float, kDragonBlendFields> blendVel_{};
+    bool poseHistInit_ = false;
+    BlendState blend_{};
+    float lastDt_ = 1.0f / 60.0f;
+
+    std::array<FootLock, 4> feet_{};
+    bool feetInit_ = false;
+
+    Vec2 lagV_{}, lagT_{}, lagA_{};
+    float tailSwingX_ = 0.0f, tailSwingV_ = 0.0f;
+    float lookYaw_ = 0.0f, lookPitch_ = 0.0f, lookW_ = 1.0f;
+    DragonPose currentPose_{};
 
     GestureTracker gesture_;
     double gestureCooldown_ = -10.0;

@@ -321,17 +321,15 @@ void AniAnimeTheme::update(const InputSnapshot& input, double dt) {
     }
 
     const float fdt = clampf(static_cast<float>(dt), 0.001f, 0.05f);
-    const int wy = input.effectiveWheelY();
-    const int wx = input.effectiveWheelX();
-    if (wy != 0) {
-        flip_.trigger(wy, 0.52f);
+    const WheelDominantAxis wheelAxis = resolveWheelAxis(input.effectiveWheelY(), input.effectiveWheelX());
+    if (wheelAxis == WheelDominantAxis::Vertical) {
+        flip_.trigger(somersaultDeltaFromWheelY(input.effectiveWheelY()), 0.52f);
         happyUntil_ = std::max(happyUntil_, input.time + 0.65);
         squashSpring_.impulse(4.8f);
         particles_.spawnMiniPeanut({-12.0f * scale_, -52.0f * scale_}, {-55.0f * scale_, -120.0f * scale_}, 8.5f * scale_);
         particles_.spawnMiniPeanut({14.0f * scale_, -52.0f * scale_}, {60.0f * scale_, -105.0f * scale_}, 7.5f * scale_);
-    }
-    if (wx != 0) {
-        twirl_.trigger(wx, 0.48f);
+    } else if (wheelAxis == WheelDominantAxis::Horizontal) {
+        twirl_.trigger(input.effectiveWheelX(), 0.48f);
         happyUntil_ = std::max(happyUntil_, input.time + 0.60);
         squashSpring_.impulse(3.2f);
         particles_.burstSparkles({0.0f, -52.0f * scale_}, 5, 88.0f * scale_, 7.5f * scale_, ColorF::fromHex(0xFFD166));

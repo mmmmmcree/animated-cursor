@@ -54,6 +54,9 @@ struct HumanoidVariantDef {
     bool isAniVariant = false;
     int aniIdleIndex = 0;
     float baseHeightDip = 90.0f;
+    bool isSdf3D = false;
+    bool isModel3D = false;
+    std::string model3dRelPath;
 };
 
 struct HumanoidSpec {
@@ -101,6 +104,16 @@ struct HumanoidSubLayer {
     }
 };
 
+struct HumanoidFaceRig {
+    bool valid = false;
+    Vec2 eyeL{}, eyeR{}; // Coordinates in mip-0 source pixel space of main sprite
+    float eyeRx = 0.0f;
+    float eyeRy = 0.0f;
+    ColorF skinColor{1.0f, 0.94f, 0.90f, 1.0f};
+    ColorF lashColor{0.18f, 0.14f, 0.22f, 1.0f};
+    ColorF blushColor{1.0f, 0.56f, 0.68f, 0.42f};
+};
+
 struct HumanoidMipSprite {
     SpriteMipChain mips;
     SpriteSurfaceMap surface;
@@ -115,6 +128,7 @@ struct HumanoidMipSprite {
     HumanoidSubLayer rightWingLayer;
     AppendageKind appendageKind = AppendageKind::None;
     bool hasComponentLayers = false;
+    HumanoidFaceRig faceRig{};
     bool valid() const { return mips.valid() && contentH > 1.0f; }
     void clear() {
         mips.levels.clear();
@@ -130,6 +144,7 @@ struct HumanoidMipSprite {
         rightWingLayer.clear();
         appendageKind = AppendageKind::None;
         hasComponentLayers = false;
+        faceRig = {};
     }
 };
 

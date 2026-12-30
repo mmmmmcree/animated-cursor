@@ -3,6 +3,7 @@
 #include "core/app_controller.h"
 #include "core/cursor_visibility.h"
 #include "core/math_utils.h"
+#include "core/wheel_motion.h"
 #include "gpu/gpu_device.h"
 #include "themes/humanoid/humanoid_cosplay.h"
 #include "themes/register_themes.h"
@@ -200,6 +201,7 @@ struct Win32InputState {
     bool pendingL = false, pendingR = false, pendingM = false;
     int pendingWheelY = 0;
     int pendingWheelX = 0;
+    HorizontalWheelDedup wheelXDedup;
     int clickCombo = 0;
     double lastClickTime = -10.0;
     int shakeDir = 0, shakeTurns = 0;
@@ -220,6 +222,7 @@ struct Win32InputState {
         leftHeld = dragging = pendingDrop = pendingL = pendingR = pendingM = pendingShake = false;
         pendingWheelY = 0;
         pendingWheelX = 0;
+        wheelXDedup.reset();
         visFilter.reset();
         posHistCount = 0;
         posHistHead = 0;
@@ -257,7 +260,24 @@ struct Win32InputState {
         if (f & RI_MOUSE_RIGHT_BUTTON_DOWN) { pendingR = true; lastMoveTime = nowSec; lastMouseClickTick = tick; }
         if (f & RI_MOUSE_MIDDLE_BUTTON_DOWN) { pendingM = true; lastMoveTime = nowSec; lastMouseClickTick = tick; }
         if (f & RI_MOUSE_WHEEL) { pendingWheelY += static_cast<SHORT>(m.usButtonData); lastMoveTime = nowSec; lastMouseMoveTick = tick; }
-        if (f & RI_MOUSE_HWHEEL) { pendingWheelX += static_cast<SHORT>(m.usButtonData); lastMoveTime = nowSec; lastMouseMoveTick = tick; }
+        if (f & RI_MOUSE_HWHEEL) {
+            const int rawDx = wheelXDedup.acceptFromRaw(static_cast<int>(static_cast<SHORT>(m.usButtonData)), nowSec);
+            if (rawDx != 0) {
+                pendingWheelX += rawDx;
+                lastMoveTime = nowSec;
+                lastMouseMoveTick = tick;
+            }
+        }
+    }
+
+    bool handleHookHWheel(int delta, bool injected, double nowSec, bool& inputWake) {
+        const int accepted = wheelXDedup.acceptFromHook(delta, injected, nowSec);
+        if (accepted == 0) return false;
+        pendingWheelX += accepted;
+        lastMoveTime = nowSec;
+        lastMouseMoveTick = GetTickCount();
+        inputWake = true;
+        return true;
     }
 
     InputSnapshot snapshot(double nowSec, double dt, HWND selfHwnd, const win32::Win32CursorGuard& guard, bool& outMonChanged) {
@@ -372,6 +392,9 @@ struct Win32InputState {
     }
 };
 
+struct Win32App;
+Win32App* g_activeHookApp = nullptr;
+
 struct Win32App {
     AppController ctrl;
     std::unique_ptr<gpu::IGpuDevice> gpuDevice;
@@ -381,6 +404,7 @@ struct Win32App {
     win32::Win32SettingsWindow settingsWin;
     Win32InputState input;
     HWND hwnd = nullptr;
+    HHOOK mouseHook = nullptr;
     HANDLE timer = nullptr;
     NOTIFYICONDATAW tray{};
     HICON trayIcon = nullptr;
@@ -487,7 +511,7 @@ struct Win32App {
         }
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(tSub), L"主题切换");
 
-        if (!ctrl.activeMeta().variants.empty()) {
+        if (ctrl.activeMeta().variants.size() > 1) {
             HMENU vSub = CreatePopupMenu();
             for (size_t i = 0; i < ctrl.activeMeta().variants.size(); ++i) {
                 add(vSub, static_cast<UINT>(kCmdVariantBase + i), utf8ToWideLocal(ctrl.activeMeta().variants[i].name),
@@ -510,9 +534,10 @@ struct Win32App {
 
         const auto& catalog = cosplayCatalog();
         const std::string baseId = ctrl.activeMeta().id;
-        const bool isAniVariant = (baseId == "anya" && ctrl.config().variantIndex >= 2);
-        const bool showCosplayMenu = (ctrl.activeMeta().supportsCosplay && !isAniVariant);
+        const bool showCosplayMenu = ctrl.activeMeta().supportsCosplay;
         if (showCosplayMenu) {
+            const bool hasOtherOutfits = std::any_of(catalog.begin(), catalog.end(),
+                [&](const WardrobeItemInfo& it) { return it.id != baseId; });
             auto formatOriginalLabel = [&](bool onlyAppendages, auto partNameFn) -> std::wstring {
                 if (const auto* baseItem = findWardrobeItem(baseId);
                     baseItem && (!onlyAppendages || baseItem->hasAppendage)) {
@@ -544,20 +569,22 @@ struct Win32App {
             };
 
             HMENU cosSub = CreatePopupMenu();
-            HMENU outfitSub = buildPartSubmenu(
-                ctrl.config().cosplayOutfit, kCmdOutfitBase, nullptr, false,
-                [](const WardrobeItemInfo& it) -> const std::string& { return it.outfitName; });
-            AppendMenuW(cosSub, MF_POPUP, reinterpret_cast<UINT_PTR>(outfitSub), L"换装服装");
+            if (hasOtherOutfits) {
+                HMENU outfitSub = buildPartSubmenu(
+                    ctrl.config().cosplayOutfit, kCmdOutfitBase, nullptr, false,
+                    [](const WardrobeItemInfo& it) -> const std::string& { return it.outfitName; });
+                AppendMenuW(cosSub, MF_POPUP, reinterpret_cast<UINT_PTR>(outfitSub), L"换装服装");
+            }
 
             HMENU hwSub = buildPartSubmenu(
                 ctrl.config().cosplayHeadwear, kCmdHeadwearBase, L"无头饰（摘下）", false,
                 [](const WardrobeItemInfo& it) -> const std::string& { return it.headwearName; });
-            AppendMenuW(cosSub, MF_POPUP, reinterpret_cast<UINT_PTR>(hwSub), L"换装头饰");
+            AppendMenuW(cosSub, MF_POPUP, reinterpret_cast<UINT_PTR>(hwSub), L"头饰");
 
             HMENU appSub = buildPartSubmenu(
                 ctrl.config().cosplayAppendage, kCmdAppendageBase, L"无特殊部位（隐藏）", true,
                 [](const WardrobeItemInfo& it) -> const std::string& { return it.appendageName; });
-            AppendMenuW(cosSub, MF_POPUP, reinterpret_cast<UINT_PTR>(appSub), L"特殊部位（尾巴/翅膀）");
+            AppendMenuW(cosSub, MF_POPUP, reinterpret_cast<UINT_PTR>(appSub), L"特殊部位（尾巴）");
 
             AppendMenuW(cosSub, MF_SEPARATOR, 0, nullptr);
             add(cosSub, kCmdCosplayReset, L"还原原装", false);
@@ -743,7 +770,31 @@ struct Win32App {
         return DefWindowProcW(w, msg, wp, lp);
     }
 
+    static LRESULT CALLBACK lowLevelMouseProc(int nCode, WPARAM wp, LPARAM lp) {
+        if (nCode != HC_ACTION || wp != WM_MOUSEHWHEEL || lp == 0) {
+            return CallNextHookEx(nullptr, nCode, wp, lp);
+        }
+        Win32App* self = g_activeHookApp;
+        if (!self || self->ctrl.config().paused) {
+            return CallNextHookEx(nullptr, nCode, wp, lp);
+        }
+        const auto* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lp);
+        const int delta = static_cast<int>(static_cast<SHORT>(HIWORD(ms->mouseData)));
+        const bool injected = ((ms->flags & LLMHF_INJECTED) != 0);
+        const bool wasWake = self->inputWake;
+        if (self->input.handleHookHWheel(delta, injected, steadySeconds(), self->inputWake) &&
+            !wasWake && self->hwnd) {
+            PostMessageW(self->hwnd, WM_NULL, 0, 0);
+        }
+        return CallNextHookEx(nullptr, nCode, wp, lp);
+    }
+
     ~Win32App() {
+        if (g_activeHookApp == this) g_activeHookApp = nullptr;
+        if (mouseHook) {
+            UnhookWindowsHookEx(mouseHook);
+            mouseHook = nullptr;
+        }
         setTimerPeriodActive(false);
         guard.restore();
         if (hwnd) {
@@ -1156,6 +1207,11 @@ int runPlatformApp(const LaunchOptions& opts, int, char**) {
 
         RAWINPUTDEVICE dev{0x01, 0x02, RIDEV_INPUTSINK, app.hwnd};
         RegisterRawInputDevices(&dev, 1, sizeof(dev));
+        g_activeHookApp = &app;
+        app.mouseHook = SetWindowsHookExW(WH_MOUSE_LL, Win32App::lowLevelMouseProc, inst, 0);
+        if (!app.mouseHook) {
+            g_activeHookApp = nullptr;
+        }
         RegisterHotKey(app.hwnd, kHotkeyPause, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'P');
         RegisterHotKey(app.hwnd, kHotkeySettings, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'S');
         app.settingsWin.init(inst, nullptr, app.ctrl.config().gpuRendering);

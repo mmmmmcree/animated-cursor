@@ -5,10 +5,7 @@
 namespace ac {
 
 enum class AgentKind : uint8_t {
-    Gemini = 0,
-    Claude = 1,
-    Codex = 2,
-    DeepSeek = 3
+    DeepSeek = 0
 };
 
 class AgentTheme : public HumanoidTheme {
@@ -24,6 +21,8 @@ public:
     };
 
     explicit AgentTheme(AgentKind kind) : HumanoidTheme(specForKind(kind)), kind_(kind) {}
+
+    using HumanoidTheme::renderStateSample;
 
     void renderStateSample(Canvas2D& canvas, ExprState st, int variant, Vec2 pivot,
                            float scale, float timeSec, float dpiScale = 1.0f,
@@ -45,13 +44,8 @@ public:
 
 private:
     static HumanoidSpec specForKind(AgentKind kind) {
-        switch (kind) {
-        case AgentKind::Gemini:   return makeGeminiSpec();
-        case AgentKind::Claude:   return makeClaudeSpec();
-        case AgentKind::Codex:    return makeCodexSpec();
-        case AgentKind::DeepSeek:
-        default:                  return makeDeepSeekSpec();
-        }
+        (void)kind;
+        return makeDeepSeekSpec();
     }
 
     static HumanoidExpr toHumanoidExpr(ExprState st) {
