@@ -21,7 +21,7 @@ struct WardrobeItemInfo {
 
 struct CosplaySelection {
     std::string outfitId;    // "" or baseId => original outfit
-    std::string headwearId;  // "" or baseId => original headwear; "none" => strip headwear
+    std::string headwearId;  // DeepSeek uses "basin" for the optional bowl, "" or "none" for its headband.
     std::string appendageId; // "" or baseId => original appendage; "none" => hide tail/wings
 };
 

@@ -16,6 +16,13 @@ constexpr ImTextureID kPreviewTexId = SettingsPanel::previewTextureId();
 constexpr float kBaseFontSize = 16.5f;
 constexpr float kBasePreviewPx = 208.0f;
 
+bool isStaticPreview(const AppController& ctrl) {
+    const auto& variants = ctrl.activeMeta().variants;
+    if (variants.empty()) return false;
+    const int index = std::clamp(ctrl.config().variantIndex, 0, static_cast<int>(variants.size()) - 1);
+    return variants[index].isStatic;
+}
+
 std::string findCjkFontPath() {
     static const char* kCandidates[] = {
         "C:/Windows/Fonts/msyh.ttc",
@@ -301,6 +308,11 @@ void SettingsPanel::updatePreview(AppController& ctrl, double dt) {
         previewCanvas_.clear();
         return;
     }
+    const bool staticPreview = isStaticPreview(ctrl);
+    if (staticPreview) {
+        pendingAction_ = -1;
+        if (!previewDirty_) return;
+    }
     previewAccumDt_ += dt;
     if (!previewDirty_ && previewAccumDt_ < (1.0 / 24.0)) {
         return;
@@ -322,12 +334,15 @@ void SettingsPanel::updatePreview(AppController& ctrl, double dt) {
 
     previewTime_ += stepDt;
     InputSnapshot snap{};
-    snap.cursorPos = {ps * 0.50f + std::sin(static_cast<float>(previewTime_ * 1.4)) * 22.0f * sc,
-                      ps * 0.558f + std::cos(static_cast<float>(previewTime_ * 1.1)) * 8.0f * sc};
+    snap.cursorPos = {ps * 0.50f, ps * 0.56f};
+    if (!staticPreview) {
+        snap.cursorPos.x += std::sin(static_cast<float>(previewTime_ * 1.4)) * 22.0f * sc;
+        snap.cursorPos.y = ps * 0.558f + std::cos(static_cast<float>(previewTime_ * 1.1)) * 8.0f * sc;
+        snap.clickCombo = 2;
+    }
     snap.monitorRect = RectI{0, 0, previewPx_, previewPx_};
     snap.dpiScale = uiScale_;
     snap.time = previewTime_;
-    snap.clickCombo = 2;
 
     if (pendingAction_ == 0 && previewTime_ < pendingActionEnd_) {
         snap.leftClicked = (pendingActionEnd_ - previewTime_ > 0.70);
@@ -344,12 +359,27 @@ void SettingsPanel::updatePreview(AppController& ctrl, double dt) {
     previewTheme_->update(snap, stepDt);
     auto creq = previewTheme_->characterLayerRequest();
     if (creq.visible && creq.width > 0 && creq.height > 0) {
-        if (previewTmpChar_.width() != creq.width || previewTmpChar_.height() != creq.height) {
-            previewTmpChar_.resize(creq.width, creq.height);
+        const float renderDpi = staticPreview ? 2.0f * sc : 1.0f;
+        const int width = static_cast<int>(std::ceil(creq.width * renderDpi));
+        const int height = static_cast<int>(std::ceil(creq.height * renderDpi));
+        if (previewTmpChar_.width() != width || previewTmpChar_.height() != height) {
+            previewTmpChar_.resize(width, height);
         } else {
             previewTmpChar_.clear();
         }
-        previewTheme_->renderCharacter(previewTmpChar_, 1.0f);
+        previewTheme_->renderCharacter(previewTmpChar_, renderDpi);
+        if (staticPreview) {
+            // Fit the visible model, excluding the transparent margins around the cursor anchor.
+            const PixelStats bounds = previewTmpChar_.computeStats();
+            if (!bounds.opaqueCount) return;
+            const int extent = std::max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY) + 1;
+            const float fit = (ps - 32.0f * sc) / extent;
+            const float dx = (ps - (bounds.minX + bounds.maxX + 1) * fit) * 0.5f;
+            const float dy = (ps - (bounds.minY + bounds.maxY + 1) * fit) * 0.5f;
+            previewCanvas_.drawPbgra(previewTmpChar_.data(), width, height,
+                                     RectF{dx, dy, dx + width * fit, dy + height * fit});
+            return;
+        }
         float fit = std::min(sc, (ps - 8.0f * sc) / static_cast<float>(std::max(creq.width, creq.height)));
         float dw = creq.width * fit;
         float dh = creq.height * fit;
@@ -411,19 +441,24 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
     }
     ImGui::Separator();
 
-    // Left column: Live animated preview + action test buttons
+    // Left column: Theme preview and applicable controls
     ImGui::BeginChild("##LeftPreview", ImVec2(pv + 34.0f * s, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
     ImGui::Text("%s", ctrl.activeMeta().displayName.c_str());
     ImGui::Spacing();
     ImGui::Image(ImTextureRef(kPreviewTexId), ImVec2(pv, pv));
     ImGui::Spacing();
-    ImGui::TextDisabled("动作预览触发");
-    if (ImGui::Button("开心 / 攻击", ImVec2(halfBtnW, 0))) { pendingAction_ = 0; pendingActionEnd_ = previewTime_ + 0.78; previewDirty_ = true; }
-    ImGui::SameLine();
-    if (ImGui::Button("得意 / 跳舞", ImVec2(halfBtnW, 0))) { pendingAction_ = 1; pendingActionEnd_ = previewTime_ + 1.15; previewDirty_ = true; }
-    if (ImGui::Button("拖动道具", ImVec2(halfBtnW, 0))) { pendingAction_ = 2; pendingActionEnd_ = previewTime_ + 1.40; previewDirty_ = true; }
-    ImGui::SameLine();
-    if (ImGui::Button("晕眩 / 震惊", ImVec2(halfBtnW, 0))) { pendingAction_ = 3; pendingActionEnd_ = previewTime_ + 1.25; previewDirty_ = true; }
+    if (isStaticPreview(ctrl)) {
+        ImGui::TextDisabled("静态预览");
+        ImGui::TextWrapped("角色保持固定姿势。可在右侧更换头饰或隐藏尾巴。");
+    } else {
+        ImGui::TextDisabled("动作预览触发");
+        if (ImGui::Button("开心 / 攻击", ImVec2(halfBtnW, 0))) { pendingAction_ = 0; pendingActionEnd_ = previewTime_ + 0.78; previewDirty_ = true; }
+        ImGui::SameLine();
+        if (ImGui::Button("得意 / 跳舞", ImVec2(halfBtnW, 0))) { pendingAction_ = 1; pendingActionEnd_ = previewTime_ + 1.15; previewDirty_ = true; }
+        if (ImGui::Button("拖动道具", ImVec2(halfBtnW, 0))) { pendingAction_ = 2; pendingActionEnd_ = previewTime_ + 1.40; previewDirty_ = true; }
+        ImGui::SameLine();
+        if (ImGui::Button("晕眩 / 震惊", ImVec2(halfBtnW, 0))) { pendingAction_ = 3; pendingActionEnd_ = previewTime_ + 1.25; previewDirty_ = true; }
+    }
 
     ImGui::Spacing();
     ImGui::Separator();
@@ -489,7 +524,8 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
         ImGui::TextWrapped("%s", ctrl.activeMeta().description.c_str());
     }
 
-    if (ctrl.activeMeta().supportsCosplay) {
+    const bool fixedFigure = isStaticPreview(ctrl);
+    if (ctrl.activeMeta().supportsCosplay && !fixedFigure) {
         int bt = static_cast<int>(ctrl.config().bodyType);
         ImGui::TextDisabled("体型比例");
         ImGui::SameLine();
@@ -498,7 +534,9 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
         if (ImGui::RadioButton("幼态小短腿 (推荐)", &bt, 1)) ctrl.setBodyType(BodyType::Chibi);
         ImGui::SameLine();
         if (ImGui::RadioButton("超Q豆丁", &bt, 2)) ctrl.setBodyType(BodyType::Mini);
+    }
 
+    if (ctrl.activeMeta().supportsCosplay) {
         ImGui::Spacing();
         ImGui::TextColored(ImVec4(accent.r, accent.g, accent.b, 1.0f), "装扮与配饰（头饰 · 尾巴）");
         const auto& catalog = cosplayCatalog();
@@ -565,10 +603,18 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
                 [&](const std::string& id) { ctrl.setCosplayOutfit(id); });
         }
 
-        renderWardrobeCombo(
-            "头饰", curHw, "无头饰（摘下）", false,
-            [](const WardrobeItemInfo& it) -> const std::string& { return it.headwearName; },
-            [&](const std::string& id) { ctrl.setCosplayHeadwear(id); });
+        if (baseId == "deepseek") {
+            int headwear = curHw == "basin" ? 1 : 0;
+            if (ImGui::Combo("头饰", &headwear, "白发带和呆毛（默认）\0干饭（铁盆）\0")) {
+                ctrl.setCosplayHeadwear(headwear == 1 ? "basin" : "");
+                flags.cosplayChanged = true;
+            }
+        } else {
+            renderWardrobeCombo(
+                "头饰", curHw, "无头饰（摘下）", false,
+                [](const WardrobeItemInfo& it) -> const std::string& { return it.headwearName; },
+                [&](const std::string& id) { ctrl.setCosplayHeadwear(id); });
+        }
 
         renderWardrobeCombo(
             "特殊部位（尾巴）", curApp, "无特殊部位（隐藏）", true,
@@ -583,18 +629,21 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
 
     ImGui::Separator();
 
-    ImGui::TextColored(ImVec4(accent.r, accent.g, accent.b, 1.0f), "2. 位置、速度与尺寸（运动按方向追逐 · 常态归位右下角）");
-    int fm = static_cast<int>(ctrl.config().followMode);
-    if (ImGui::RadioButton("物理追逐模式", &fm, 0)) ctrl.setFollowMode(FollowMode::Chase);
-    ImGui::SameLine();
-    if (ImGui::RadioButton("跟手模式 (随方向紧随 · 自动绕行)", &fm, 1)) ctrl.setFollowMode(FollowMode::Direct);
+    if (fixedFigure) {
+        ImGui::TextColored(ImVec4(accent.r, accent.g, accent.b, 1.0f), "2. 位置与尺寸（固定在指针旁）");
+    } else {
+        ImGui::TextColored(ImVec4(accent.r, accent.g, accent.b, 1.0f), "2. 位置、速度与尺寸（运动按方向追逐 · 常态归位右下角）");
+        int fm = static_cast<int>(ctrl.config().followMode);
+        if (ImGui::RadioButton("物理追逐模式", &fm, 0)) ctrl.setFollowMode(FollowMode::Chase);
+        ImGui::SameLine();
+        if (ImGui::RadioButton("跟手模式 (随方向紧随 · 自动绕行)", &fm, 1)) ctrl.setFollowMode(FollowMode::Direct);
+    }
 
     float ox = ctrl.config().offsetX;
     float oy = ctrl.config().offsetY;
     float scale = ctrl.config().sizeScale;
-    float speed = ctrl.config().chaseSpeed;
 
-    if (ImGui::Button("智能右下归位 (推荐)")) { ox = 0.0f; oy = 0.0f; ctrl.setOffset({ox, oy}); }
+    if (ImGui::Button(fixedFigure ? "指针右侧 (默认)" : "智能右下归位 (推荐)")) { ox = 0.0f; oy = 0.0f; ctrl.setOffset({ox, oy}); }
     ImGui::SameLine();
     if (ImGui::Button("右下中距")) { ox = 56.0f; oy = 62.0f; ctrl.setOffset({ox, oy}); }
     ImGui::SameLine();
@@ -618,21 +667,23 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
     if (ImGui::Button("1.6x 偏大")) { ctrl.setScale(1.60f); }
     ImGui::SameLine();
     if (ImGui::Button("2.5x 超大")) { ctrl.setScale(2.50f); }
-    const bool directMode = (ctrl.config().followMode == FollowMode::Direct);
-    if (directMode) ImGui::BeginDisabled();
-    char speedFmt[64]{};
-    std::snprintf(speedFmt, sizeof(speedFmt), "%.2fx (全程约 %.2fs)", speed, 0.90f / std::max(0.40f, speed));
-    if (ImGui::SliderFloat("追踪速度", &speed, 0.40f, 2.50f, speedFmt)) {
-        ctrl.setChaseSpeed(speed);
+    if (!fixedFigure) {
+        float speed = ctrl.config().chaseSpeed;
+        ImGui::BeginDisabled(ctrl.config().followMode == FollowMode::Direct);
+        char speedFmt[64]{};
+        std::snprintf(speedFmt, sizeof(speedFmt), "%.2fx (全程约 %.2fs)", speed, 0.90f / std::max(0.40f, speed));
+        if (ImGui::SliderFloat("追踪速度", &speed, 0.40f, 2.50f, speedFmt)) {
+            ctrl.setChaseSpeed(speed);
+        }
+        if (ImGui::Button("悠闲 1.5s")) { ctrl.setChaseSpeed(0.60f); }
+        ImGui::SameLine();
+        if (ImGui::Button("标准 0.9s")) { ctrl.setChaseSpeed(1.00f); }
+        ImGui::SameLine();
+        if (ImGui::Button("敏捷 0.6s")) { ctrl.setChaseSpeed(1.50f); }
+        ImGui::SameLine();
+        if (ImGui::Button("极速 0.45s")) { ctrl.setChaseSpeed(2.00f); }
+        ImGui::EndDisabled();
     }
-    if (ImGui::Button("悠闲 1.5s")) { ctrl.setChaseSpeed(0.60f); }
-    ImGui::SameLine();
-    if (ImGui::Button("标准 0.9s")) { ctrl.setChaseSpeed(1.00f); }
-    ImGui::SameLine();
-    if (ImGui::Button("敏捷 0.6s")) { ctrl.setChaseSpeed(1.50f); }
-    ImGui::SameLine();
-    if (ImGui::Button("极速 0.45s")) { ctrl.setChaseSpeed(2.00f); }
-    if (directMode) ImGui::EndDisabled();
 
     ImGui::Separator();
 

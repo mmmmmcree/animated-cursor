@@ -93,6 +93,8 @@ struct SpriteSurfaceMap {
     // Packed per-texel [nx, ny, nz, depth] (16 KB, L1-resident):
     // nx, ny in [-1,1] -> [0..255]; nz, depth in [0,1] -> [0..255].
     std::vector<uint8_t> data;
+    // Conservative extent of the source alpha mask, in full-sprite coordinates.
+    RectF colorUv{0, 0, 1, 1};
     bool valid() const { return data.size() == static_cast<size_t>(kDim * kDim * 4); }
     void buildFromPbgra(int w, int h, const uint8_t* pbgra);
 };

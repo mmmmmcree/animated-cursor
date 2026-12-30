@@ -13,6 +13,22 @@ namespace {
 
 using namespace cosplay_internal;
 
+bool stripSourceHeadwear(const CosplayComposeParams& params) {
+    // The original stickers already wear the bowl, except for the clean action pose.
+    if (params.baseId == "deepseek") {
+        return params.pose != HumanoidPose::Action && params.headwearId != "basin";
+    }
+    return params.headwearId == "none";
+}
+
+bool useHeadwearDonor(const CosplayComposeParams& params, const RgbaImage* donor) {
+    if (!donor || !donor->valid()) return false;
+    if (params.baseId == "deepseek") {
+        return params.pose == HumanoidPose::Action && params.headwearId == "basin";
+    }
+    return !params.headwearId.empty() && params.headwearId != "none" && params.headwearId != params.baseId;
+}
+
 RgbaImage cropLayerRect(const RgbaImage& img, int minX, int minY, int outW, int outH) {
     if (!img.valid()) return {};
     RgbaImage cropped;
@@ -52,14 +68,14 @@ LayeredCosplayResult composeCosplayLayered(const RgbaImage& baseRaw,
 
     const bool swapOutfit = (outfitDonorRaw != nullptr && outfitDonorRaw->valid() &&
                              !params.outfitId.empty() && params.outfitId != params.baseId);
-    const bool stripHeadwear = (params.headwearId == "none");
-    const bool swapHeadwear = (headwearDonorRaw != nullptr && headwearDonorRaw->valid() &&
-                               !stripHeadwear && !params.headwearId.empty() && params.headwearId != params.baseId);
+    const bool stripHeadwear = stripSourceHeadwear(params);
+    const bool swapHeadwear = useHeadwearDonor(params, headwearDonorRaw);
     const bool stripAppendage = (params.appendageId == "none");
     const bool swapAppendage = (appendageDonorRaw != nullptr && appendageDonorRaw->valid() &&
                                 !stripAppendage && !params.appendageId.empty() && params.appendageId != params.baseId);
 
-    const bool keepHeadwearInHead = (!swapHeadwear && !stripHeadwear);
+    const bool keepHeadwearInHead = (!swapHeadwear && !stripHeadwear) ||
+                                  (params.baseId == "deepseek" && params.pose == HumanoidPose::Action);
     const RgbaImage* useCrown = keepHeadwearInHead ? nullptr : baseCrownFallbackRaw;
     SplitCharacterLayers base = splitCharacterSpriteImpl(baseRaw, params.baseId, params.isPixel, useCrown, keepHeadwearInHead);
     const SpriteAnatomy& bAn = base.anatomy;
@@ -151,9 +167,10 @@ LayeredCosplayResult composeCosplayLayered(const RgbaImage& baseRaw,
     blitTransformed(mainC, base.headFace, 0.0f, 0.0f, ox, oy, 1.0f, 1.0f, true);
 
     if (swapHeadwear) {
-        SplitCharacterLayers hwDonor = splitCharacterSpriteImpl(*headwearDonorRaw, params.headwearId, params.isPixel, nullptr, true);
+        const auto donorId = params.headwearId == "basin" ? std::string_view("deepseek") : params.headwearId;
+        SplitCharacterLayers hwDonor = splitCharacterSpriteImpl(*headwearDonorRaw, donorId, params.isPixel, nullptr, true);
         const SpriteAnatomy& hAn = hwDonor.anatomy;
-        const WardrobeRule hwRule = ruleForCharacter(params.headwearId);
+        const WardrobeRule hwRule = ruleForCharacter(donorId);
         const float hwScale = clampf(bAn.faceW / std::max(20.0f, hAn.faceW), 0.72f, 1.38f);
         if (hwRule.isSideHeadwear) {
             const float srcAx = hAn.faceCenterX + hAn.faceW * hwRule.anchorOffsetXRatio;
@@ -242,9 +259,8 @@ RgbaImage composeCosplayImage(const RgbaImage& baseRaw,
     if (!baseRaw.valid()) return {};
     const bool swapOutfit = (outfitDonorRaw != nullptr && outfitDonorRaw->valid() &&
                              !params.outfitId.empty() && params.outfitId != params.baseId);
-    const bool stripHeadwear = (params.headwearId == "none");
-    const bool swapHeadwear = (headwearDonorRaw != nullptr && headwearDonorRaw->valid() &&
-                               !stripHeadwear && !params.headwearId.empty() && params.headwearId != params.baseId);
+    const bool stripHeadwear = stripSourceHeadwear(params);
+    const bool swapHeadwear = useHeadwearDonor(params, headwearDonorRaw);
     const bool stripAppendage = (params.appendageId == "none");
     const bool swapAppendage = (appendageDonorRaw != nullptr && appendageDonorRaw->valid() &&
                                 !stripAppendage && !params.appendageId.empty() && params.appendageId != params.baseId);
@@ -385,12 +401,12 @@ bool applyCosplayToStylePack(std::string_view baseId,
     const std::string outfitId = normalizeCosplayId(baseId, selection.outfitId, false);
     const std::string headwearId = normalizeCosplayId(baseId, selection.headwearId, true);
     const std::string appendageId = normalizeAppendageId(baseId, selection.appendageId);
-    if (outfitId.empty() && headwearId.empty() && appendageId.empty()) return false;
+    if (baseId != "deepseek" && outfitId.empty() && headwearId.empty() && appendageId.empty()) return false;
     if (!inOutPack.anyLoaded() || !pngDecoder) return false;
 
     // DeepSeek's action.png has no iron basin, providing clean unobstructed crown hair!
     RgbaImage baseCrownFallback;
-    if (baseId == "deepseek" && !headwearId.empty()) {
+    if (baseId == "deepseek" && headwearId != "basin") {
         loadWardrobePoseImage(baseId, styleSubdir, HumanoidPose::Action, 0, pngDecoder, baseCrownFallback);
     }
 
@@ -399,9 +415,10 @@ bool applyCosplayToStylePack(std::string_view baseId,
         HumanoidPoseClip& clip = inOutPack.poses[pi];
         for (size_t fi = 0; fi < clip.frames.size(); ++fi) {
             if (!clip.frames[fi].valid()) continue;
-            // Always load unsplit full pose from disk for cosplay so pre-split Live2D packs keep full hair/tail.
+            // Only pre-split packs need the original file to recover hair and tail.
             RgbaImage baseImg;
-            if (!loadWardrobePoseImage(baseId, styleSubdir, pose, static_cast<int>(fi), pngDecoder, baseImg)) {
+            if (!clip.frames[fi].hasComponentLayers ||
+                !loadWardrobePoseImage(baseId, styleSubdir, pose, static_cast<int>(fi), pngDecoder, baseImg)) {
                 baseImg = imageFromMipSprite(clip.frames[fi]);
             }
 
@@ -415,7 +432,12 @@ bool applyCosplayToStylePack(std::string_view baseId,
 
             RgbaImage hwDonor;
             const RgbaImage* hwPtr = nullptr;
-            if (!headwearId.empty() && headwearId != "none") {
+            if (headwearId == "basin") {
+                if (pose == HumanoidPose::Action &&
+                    loadWardrobePoseImage(baseId, styleSubdir, HumanoidPose::Idle, 0, pngDecoder, hwDonor)) {
+                    hwPtr = &hwDonor;
+                }
+            } else if (!headwearId.empty() && headwearId != "none") {
                 HumanoidPose hwPose = (headwearId == "deepseek" && pose == HumanoidPose::Action)
                     ? HumanoidPose::Idle : pose;
                 if (loadWardrobePoseImage(headwearId, styleSubdir, hwPose, static_cast<int>(fi), pngDecoder, hwDonor)) {
@@ -440,9 +462,20 @@ bool applyCosplayToStylePack(std::string_view baseId,
             cp.runFrameIndex = static_cast<int>(fi);
             cp.isPixel = isPixel;
 
-            auto tryPopulateSubLayer = [](int w, int h, RgbaImage& img, const ComponentAnchor& anchor,
+            auto tryPopulateSubLayer = [baseId](int w, int h, RgbaImage& img, const ComponentAnchor& anchor,
                                           HumanoidSubLayer& dst) {
                 if (!img.valid() || !img.hasOpaquePixels()) return;
+                if (baseId == "deepseek") {
+                    // The body warp uses normalized full-sprite coordinates. Keep the
+                    // origin shared by all three layers, even on the short-leg presets.
+                    dst.surface.buildFromPbgra(w, h, img.pbgra.data());
+                    dst.mips.build(w, h, std::move(img.pbgra));
+                    dst.colorTexId = allocHumanoidSpriteTexId();
+                    dst.surfaceTexId = allocHumanoidSpriteTexId();
+                    dst.rootX = anchor.x;
+                    dst.rootY = anchor.y;
+                    return;
+                }
                 populateHumanoidSubLayer(w, h, std::move(img.pbgra), anchor.x, anchor.y, dst);
             };
 

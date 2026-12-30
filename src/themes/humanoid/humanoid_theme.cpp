@@ -54,8 +54,14 @@ void cacheFaceRigsForStylePack(HumanoidStylePack& pack, std::string_view charId)
         for (auto& spr : clip.frames) {
             if (!spr.valid()) continue;
             const auto& base = spr.mips.levels[0];
-            spr.faceRig = detectHumanoidFaceRig(base.pbgra.data(), base.width, base.height,
-                                                spr.pivotX, spr.pivotY, charId);
+            // The tall hair strand shifts the whale's eyes below the usual search window.
+            const int skip = charId == "deepseek" && pose == HumanoidPose::Idle ? base.height / 6 : 0;
+            spr.faceRig = detectHumanoidFaceRig(base.pbgra.data() + skip * base.width * 4, base.width,
+                                                base.height - skip, spr.pivotX, spr.pivotY - skip, charId);
+            if (spr.faceRig.valid) {
+                spr.faceRig.eyeL.y += static_cast<float>(skip);
+                spr.faceRig.eyeR.y += static_cast<float>(skip);
+            }
         }
     }
 }
@@ -113,7 +119,7 @@ ThemeMetadata HumanoidTheme::metadata() const {
     m.displayName = spec_.displayName;
     m.description = spec_.description;
     for (const auto& v : spec_.variants) {
-        m.variants.push_back(ThemeVariantInfo{v.name});
+        m.variants.push_back(ThemeVariantInfo{v.name, v.isStatic});
     }
     m.accentColor = spec_.accentColor;
     m.supportsCornerStripToggle = spec_.supportsCornerStripToggle;
@@ -224,11 +230,26 @@ void HumanoidTheme::ensureVariantLoaded(int idx) const {
 
     if (stylePacks_[safeIdx].anyLoaded() || !pngDecoder_ || vd.styleSubdir.empty()) return;
     const auto dirs = platform::themeSearchDirs();
+    if (vd.isStatic) {
+        // Each choice is a complete render from the same camera, including occlusion
+        // and contact shadows. Do not cut up the face, hair or tail as sticker layers.
+        const std::string hat = cosplayHeadwear_ == "basin" ? "basin" : "ribbon";
+        const auto file = hat + (cosplayAppendage_ == "none" ? "-notail.png" : ".png");
+        const auto folder = pathFromUtf8(spec_.assetSubpath) / vd.styleSubdir;
+        for (const auto& dir : dirs) {
+            SpriteFrame frame;
+            if (!AniLoader::loadPngFrame(dir / folder / file, {}, frame, pngDecoder_)) continue;
+            auto& portrait = stylePacks_[safeIdx].portrait;
+            portrait.build(frame.width, frame.height, std::move(frame.pbgra));
+            if (portrait.valid()) break;
+        }
+        return;
+    }
     for (const auto& dir : dirs) {
         std::filesystem::path styleDir = dir / pathFromUtf8(spec_.assetSubpath) / vd.styleSubdir;
         if (!std::filesystem::is_directory(styleDir, ec)) continue;
         if (!loadHumanoidPngPack(styleDir, vd.isPixel, pngDecoder_, stylePacks_[safeIdx])) continue;
-        if (!cosplayOutfit_.empty() || !cosplayHeadwear_.empty() || !cosplayAppendage_.empty()) {
+        if (spec_.id == "deepseek" || !cosplayOutfit_.empty() || !cosplayHeadwear_.empty() || !cosplayAppendage_.empty()) {
             applyCosplayToStylePack(spec_.id, vd.styleSubdir, vd.isPixel,
                                     CosplaySelection{cosplayOutfit_, cosplayHeadwear_, cosplayAppendage_},
                                     pngDecoder_, stylePacks_[safeIdx]);
@@ -300,13 +321,24 @@ bool HumanoidTheme::initialize(const ThemeRuntimeOptions& opts) {
 }
 
 void HumanoidTheme::setVariant(int index) {
+    const bool wasStatic = isStaticVariant();
     int maxVar = std::max(0, static_cast<int>(spec_.variants.size()) - 1);
     variantIndex_ = std::clamp(index, 0, maxVar);
     ensureVariantLoaded(variantIndex_);
     unloadOtherVariants(variantIndex_);
+    pixelsDirty_ = true;
+    if (isStaticVariant()) {
+        propActive_ = propDragging_ = false;
+        particles_.clear();
+        return;
+    }
+    if (wasStatic) {
+        // The old chase state may refer to a different monitor or pointer position.
+        initializedPos_ = false;
+        onMonitorChanged(monitorRect_, dpiScale_, cursorPos_);
+    }
     animator_.impulseSquash(-3.8f);
     animator_.notifyPoseEvent();
-    pixelsDirty_ = true;
 }
 
 void HumanoidTheme::setScale(float scale) {
@@ -346,11 +378,12 @@ void HumanoidTheme::setCosplay(const std::string& outfitId, const std::string& h
             ensureVariantLoaded(safeIdx);
         }
     }
+    pixelsDirty_ = true;
+    if (isStaticVariant()) return;
     animator_.impulseSquash(-3.2f);
     animator_.notifyPoseEvent();
     particles_.burstSparkles({-20.0f * scale_, -76.0f * scale_}, 2, 42.0f * scale_, 5.8f * scale_, spec_.sparkleColor);
     particles_.burstSparkles({20.0f * scale_, -76.0f * scale_}, 2, 42.0f * scale_, 5.8f * scale_, spec_.sparkleColor);
-    pixelsDirty_ = true;
 }
 
 void HumanoidTheme::setBodyType(BodyType bodyType) {
@@ -369,6 +402,11 @@ void HumanoidTheme::onMonitorChanged(const RectI& area, float dpiScale, Vec2 cur
     monitorRect_ = area;
     dpiScale_ = newDpi;
     cursorPos_ = cursorPos;
+    if (isStaticVariant()) {
+        initializedPos_ = true;
+        pixelsDirty_ = true;
+        return;
+    }
     if (isMonitorSwitch) {
         chase_.onMonitorSwitched(area, dpiScale_);
         if (model3d_) {
@@ -487,6 +525,15 @@ uint64_t HumanoidTheme::computeRenderSignature(const HumanoidAnimOutput& ao, flo
 }
 
 void HumanoidTheme::update(const InputSnapshot& input, double dtRaw) {
+    if (isStaticVariant()) {
+        cursorPos_ = input.cursorPos;
+        monitorRect_ = input.monitorRect;
+        const float dpi = std::max(0.5f, input.dpiScale);
+        pixelsDirty_ |= !initializedPos_ || dpi != dpiScale_;
+        dpiScale_ = dpi;
+        initializedPos_ = true;
+        return;
+    }
     float dt = clampf(static_cast<float>(dtRaw), 0.001f, 0.05f);
     animTime_ += dt;
     dpiScale_ = std::max(0.5f, input.dpiScale);
@@ -745,6 +792,7 @@ void HumanoidTheme::update(const InputSnapshot& input, double dtRaw) {
 }
 
 double HumanoidTheme::recommendedHz(int maxFps) const {
+    if (isStaticVariant()) return static_cast<double>(maxFps);
     const int safeVar = std::clamp(variantIndex_, 0, std::max(0, static_cast<int>(spec_.variants.size()) - 1));
     if (!spec_.variants.empty() && spec_.variants[safeVar].isModel3D && model3d_) {
         return model3d_->recommendedHz(maxFps);
@@ -759,6 +807,21 @@ double HumanoidTheme::recommendedHz(int maxFps) const {
 }
 
 LayerRequest HumanoidTheme::characterLayerRequest() const {
+    if (isStaticVariant()) {
+        LayerRequest req{};
+        req.visible = initializedPos_;
+        req.width = req.height = static_cast<int>(std::ceil(spec_.variants[variantIndex_].baseHeightDip * scale_));
+        const int side = static_cast<int>(std::ceil(req.width * dpiScale_));
+        const auto place = [side](float pos, int lo, int hi) {
+            return std::clamp(static_cast<int>(std::round(pos)), lo, std::max(lo, hi - side));
+        };
+        // Leave the system pointer and its click target unobstructed. Only change
+        // the integer window origin as the pointer moves, never the cached pixels.
+        req.screenX = place(cursorPos_.x + (4.0f + offset_.x) * dpiScale_, monitorRect_.left, monitorRect_.right);
+        req.screenY = place(cursorPos_.y + offset_.y * dpiScale_ - side * 0.5f, monitorRect_.top, monitorRect_.bottom);
+        req.pixelsDirty = pixelsDirty_;
+        return req;
+    }
     const int safeVar = std::clamp(variantIndex_, 0, std::max(0, static_cast<int>(spec_.variants.size()) - 1));
     if (!spec_.variants.empty() && spec_.variants[safeVar].isModel3D && model3d_) {
         return model3d_->characterLayerRequest();
@@ -1152,6 +1215,12 @@ void HumanoidTheme::renderHumanoid(Canvas2D& canvas, Vec2 pivot, HumanoidExpr ex
     const int safeVar = std::clamp(variant, 0, static_cast<int>(spec_.variants.size()) - 1);
     ensureVariantLoaded(safeVar);
     const auto& vd = spec_.variants[safeVar];
+    if (vd.isStatic) {
+        const float side = vd.baseHeightDip * scale_;
+        canvas.setTransform(Mat2D::scale(dpiScale, dpiScale));
+        drawPortrait(canvas, safeVar, {pivot.x - side * 0.5f, pivot.y - side, pivot.x + side * 0.5f, pivot.y});
+        return;
+    }
     if (vd.isModel3D && model3d_) {
         model3d_->renderCharacter(canvas, dpiScale);
         canvas.pushTransform();
@@ -1288,7 +1357,24 @@ void HumanoidTheme::renderHumanoid(Canvas2D& canvas, Vec2 pivot, HumanoidExpr ex
     canvas.popTransform();
 }
 
+void HumanoidTheme::drawPortrait(Canvas2D& canvas, int variant, RectF destination) const {
+    const auto& portrait = stylePacks_[variant].portrait;
+    if (!portrait.valid()) {
+        drawFallbackBadge(canvas, {(destination.left + destination.right) * 0.5f, destination.bottom},
+                          destination.height() / 90.0f);
+        return;
+    }
+    const auto& level = portrait.selectForScale(destination.width() / portrait.levels.front().width);
+    canvas.drawPbgra(level.pbgra.data(), level.width, level.height, destination);
+}
+
 void HumanoidTheme::renderCharacter(Canvas2D& canvas, float dpiScale) {
+    if (isStaticVariant()) {
+        canvas.setTransform(Mat2D{});
+        drawPortrait(canvas, variantIndex_, {0, 0, float(canvas.width()), float(canvas.height())});
+        pixelsDirty_ = false;
+        return;
+    }
     int w = 0, h = 0;
     computeTightSize(w, h);
     float idealLeft = chaseOut_.position.x - w * kPivotNormX * dpiScale;
@@ -1312,7 +1398,7 @@ bool HumanoidTheme::buildGpuScene(gpu::GpuFrameScene& outScene, float dpiScale) 
         ensureVariantLoaded(safeVar);
         return model3d_ ? model3d_->buildGpuScene(outScene, dpiScale) : false;
     }
-    if (vd.isAniVariant || vd.isSdf3D) return false;
+    if (vd.isStatic || vd.isAniVariant || vd.isSdf3D) return false;
     // Complex vector overlays (Sleep Zzz/bubble, HappyPet hearts, WAKU bubble) use CPU Canvas2D fallback.
     if (expr_ == HumanoidExpr::Sleep || expr_ == HumanoidExpr::HappyPet ||
         (spec_.hasAnyaFx && wakuBubbleAmount_ > 0.05f)) {
@@ -1530,7 +1616,7 @@ bool HumanoidTheme::buildGpuScene(gpu::GpuFrameScene& outScene, float dpiScale) 
 
 LayerRequest HumanoidTheme::propLayerRequest() const {
     LayerRequest req{};
-    if (!propActive_ || propAlpha_ <= 0.02f) return req;
+    if (isStaticVariant() || !propActive_ || propAlpha_ <= 0.02f) return req;
     int side = std::max(84, static_cast<int>(std::ceil(104.0f * scale_)));
     req.visible = true;
     req.width = side;

@@ -6,7 +6,7 @@
 
 - **多角色桌面伴随主题（8 大内置角色）**：
   - **阿尼亚 · 萌系贴纸 (`anya`，默认)**：Q 版高清贴纸、日系像素风与可选本地 `.ani` 风格（4 帧交替腿奔跑、哇库哇库星眼、`WAKU!` 气泡、「呵」得意笑、捧花生、吓呆、石化、打盹）。
-  - **DeepSeek · 大肥鱼鲸鱼娘 (`deepseek`)**：集成 `Alps-Link/deepseek-whale-Desktop-pet` 4 套 Live2D 形象（幼稚小肥鱼 / 小女孩肥鱼 / Q版肥鱼 / 成年肥鱼）、经典贴纸、日系像素双风，以及 **3D 卡通模型（全 360° 硬件蒙皮 Toon + 外扩描边，派生自 `azwosile/DeepSeek-whale-girl-3D`）**。
+  - **DeepSeek · 大肥鱼 (`deepseek`)** 默认使用 Blender 模型的静态正面渲染图。可在白发带和干饭铁盆间切换，也可单独隐藏鲸尾。选择「经典萌系贴纸 · 小肥鱼」可切回原有动态款。
   - **自定义 3D 模型即拖即用**：将任意 `.glb` / `.vrm` 文件放入 `themes/` 或 `themes/models/` 目录即可自动发现并作为独立桌宠主题运行。
   - **Claude · 琥珀大小姐 (`claude`)**：焦糖橙蓬松卷发、雏菊黑丝带发饰、米白束腰维多利亚裙。
   - **Gemini · 星芒猫娘 (`gemini`)**：蓝紫粉渐变波浪发、双丸子头、四角星水晶发卡、左粉右金异瞳。
@@ -124,5 +124,12 @@ cmake --build build-macos --parallel
 
 [MIT License](LICENSE)。
 - `themes/anya/theme.ini` 所引用的外部光标素材版权归原作者 **Moos鼬眠** 所有，请勿商用或二次分发素材本身。
-- `themes/agents/deepseek/live2d_*` 派生自开源项目 [Alps-Link/deepseek-whale-Desktop-pet](https://github.com/Alps-Link/deepseek-whale-Desktop-pet)（Q肥鱼：B站 @氵六青，小肥鱼：狐宫静，中肥鱼：B站 @Mao绒绒家园，成年肥鱼：B站 @玹乐喵），遵循 **CC BY-NC-SA 4.0 / CC** 非商业性署名共享许可，完整条款见 [themes/agents/deepseek/LICENSE-Live2D.txt](themes/agents/deepseek/LICENSE-Live2D.txt)。
-- `themes/agents/deepseek/model3d/deepseek_whale.glb` 派生自开源项目 [azwosile/DeepSeek-whale-girl-3D](https://github.com/azwosile/DeepSeek-whale-girl-3D)，遵循 **CC BY-NC-SA 4.0** 非商业性署名共享许可，完整条款见 [themes/agents/deepseek/model3d/LICENSE-3D.txt](themes/agents/deepseek/model3d/LICENSE-3D.txt)。
+- [大肥鱼源模型](resources/models/dafeiyu/dafeiyu-crown.blend)及[四款透明渲染图](themes/agents/deepseek/figure)改编自 [PekolandBBQ 的大肥鱼 Q 版模型 v1.0.2](https://github.com/PekolandBBQ/Deepseek-Dafeiyu-Chibi-3D-Model/releases/tag/v1.0.2)，沿用 **CC BY-NC-SA 4.0**。仅限非商业用途，须保留署名并以相同许可共享演绎作品。请参阅[完整署名及改动说明](themes/agents/deepseek/figure/CREDITS.txt)。
+
+### 重新渲染大肥鱼
+
+在项目根目录使用 Blender 4.5 LTS 执行下列命令。应用只加载选中的透明图，无需安装 Blender。切换配件或改变尺寸时会重新绘制，移动指针时复用已缓存的图像。
+
+```sh
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tools/render_dafeiyu.py
+```

@@ -992,10 +992,12 @@ void edt1dSquared(const float* f, int n, float* d, int* v, float* z) {
 
 void SpriteSurfaceMap::buildFromPbgra(int w, int h, const uint8_t* pbgra) {
     data.clear();
+    colorUv = {0, 0, 1, 1};
     if (w <= 0 || h <= 0 || !pbgra) return;
     constexpr int D = kDim;
     constexpr int N = D * D;
     float alpha64[N]{};
+    int left = w, top = h, right = 0, bottom = 0;
 
     for (int y = 0; y < D; ++y) {
         int sy0 = (y * h) / D;
@@ -1014,8 +1016,17 @@ void SpriteSurfaceMap::buildFromPbgra(int w, int h, const uint8_t* pbgra) {
                     ++cnt;
                 }
             }
+            if (sumA) {
+                left = std::min(left, sx0);
+                right = std::max(right, sx1);
+                top = std::min(top, sy0);
+                bottom = std::max(bottom, sy1);
+            }
             alpha64[y * D + x] = (cnt > 0) ? (static_cast<float>(sumA) / (255.0f * static_cast<float>(cnt))) : 0.0f;
         }
+    }
+    if (right > left && bottom > top) {
+        colorUv = {float(left) / w, float(top) / h, float(right) / w, float(bottom) / h};
     }
 
     float fGrid[N]{};
@@ -1215,6 +1226,44 @@ void Canvas2D::drawPbgraBlit(const uint8_t* src, int sw, int sh, RectF dstLocal,
     int x0, y0, x1, y1;
     if (!computeScreenBounds(dstLocal.left - padX, dstLocal.top, dstLocal.right + padX, dstLocal.bottom,
                              x0, y0, x1, y1)) return;
+    const float lightCenterX = 0.5f * float(x0 + x1);
+    // Keep the warp and lighting in the body's coordinate system. Only reduce
+    // the raster work for sparse layers, especially hair and tails.
+    if (vol.surface && vol.surface->valid()) {
+        const RectF uv = vol.surface->colorUv;
+        if (uv.width() * uv.height() < 0.75f) {
+            // Allow for bilinear taps, odd mip dimensions and depth parallax.
+            const float du = 2.0f / sw + std::min(0.155f, 0.185f * std::abs(vol.parallaxStrength));
+            const float dv = 2.0f / sh + std::min(0.100f, 0.115f * std::abs(vol.parallaxStrength));
+            float u0 = uv.left - du - padX / dstW, u1 = uv.right + du + padX / dstW;
+            float v0 = uv.top - dv, v1 = uv.bottom + dv;
+            if (hasBodyWarp) {
+                const float pivot = clampf(-dstLocal.left / dstW, 0.25f, 0.75f);
+                const float widthPad = std::max(0.4f, vol.bodyWidthPad);
+                // The width curve blends leg, torso and head widths plus cheek boost.
+                u0 = pivot + (u0 - pivot) * (u0 < pivot ? 1.31f : 0.92f) / widthPad;
+                u1 = pivot + (u1 - pivot) * (u1 > pivot ? 1.31f : 0.92f) / widthPad;
+                auto inverseV = [&](float v, bool upper) {
+                    if (v <= 0 || v >= 0.9999f) return v <= 0 ? 0.0f : 1.0f;
+                    float lo = 0.0f, hi = 1.0f;
+                    for (int i = 0; i < 10; ++i) {
+                        const float mid = 0.5f * (lo + hi);
+                        if (warpBodyV(mid, vol.bodyMode) < v) lo = mid;
+                        else hi = mid;
+                    }
+                    return upper ? hi : lo;
+                };
+                v0 = inverseV(v0, false);
+                v1 = inverseV(v1, true);
+            }
+            int l, t, r, b;
+            if (!computeScreenBounds(dstLocal.left + u0 * dstW, dstLocal.top + v0 * dstH,
+                                     dstLocal.left + u1 * dstW, dstLocal.top + v1 * dstH, l, t, r, b)) return;
+            x0 = std::max(x0, l); x1 = std::min(x1, r);
+            y0 = std::max(y0, t); y1 = std::min(y1, b);
+            if (x0 > x1 || y0 > y1) return;
+        }
+    }
 
     const uint8_t* clip = clipStack_.empty() ? nullptr : clipStack_.back().data();
     const float invDstW = 1.0f / dstW;
@@ -1352,7 +1401,7 @@ void Canvas2D::drawPbgraBlit(const uint8_t* src, int sw, int sh, RectF dstLocal,
         int32_t vxQ = 0, vyQ = 0, vzQ = 256;
         int32_t rowAoQ = 256;
         if (hasVol) {
-            float vRow = clampf(v + 0.5f * static_cast<float>(x1 - x0) * dvDx, 0.0f, 1.0f);
+            float vRow = clampf(v + (lightCenterX - x0) * dvDx, 0.0f, 1.0f);
             if (hasBodyWarp) {
                 vRow = warpBodyV(vRow, vol.bodyMode);
             }

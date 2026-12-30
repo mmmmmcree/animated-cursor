@@ -41,6 +41,7 @@ using namespace ac;
 namespace {
 
 int g_failures = 0;
+constexpr int kLegacyDeepSeekStickerVariant = 1;
 
 void drawCandidateBadgeLocal(Canvas2D& canvas, Vec2 topLeft, char tag, ColorF accent) {
     (void)tag;
@@ -99,6 +100,52 @@ void testCanvas2DVector() {
     EXPECT(dot[(16 * 32 + 16) * 4 + 3] == 255);
     EXPECT(dot[3] == 0);
     std::cout << "[PASS] testCanvas2DVector\n";
+}
+
+void testSparseSpriteBounds() {
+    // Off-centre tail in a full-size canvas with odd dimensions and mip filtering.
+    constexpr int w = 157, h = 191;
+    std::vector<uint8_t> pixels(w * h * 4);
+    for (int y = 122; y < 176; ++y) {
+        for (int x = 107; x < 155; ++x) {
+            const size_t i = (y * w + x) * 4;
+            pixels[i] = pixels[i + 3] = 255;
+        }
+    }
+    SpriteSurfaceMap sparse;
+    sparse.buildFromPbgra(w, h, pixels.data());
+    EXPECT(sparse.colorUv.left > 0.5f && sparse.colorUv.top > 0.5f);
+    SpriteSurfaceMap full = sparse;
+    full.colorUv = {0, 0, 1, 1};
+    SpriteMipChain chain;
+    chain.build(w, h, std::move(pixels));
+    const SpriteRowWarp rows[] = {{-4.0f, 1.05f}, {6.0f, 0.95f}};
+    for (int mode = 0; mode <= 2; ++mode) {
+        for (const auto& mip : chain.levels) {
+            auto render = [&](const SpriteSurfaceMap& surface) {
+                Canvas2D c(256, 256);
+                c.setTransform(Mat2D::multiply(Mat2D::translate(128, 128), Mat2D::rotate(-0.24f)));
+                SpriteBlitOptions opts;
+                opts.rowWarps = rows;
+                opts.rowWarpCount = 2;
+                opts.volumetric.surface = &surface;
+                opts.volumetric.bodyMode = float(mode);
+                opts.volumetric.bodyWidthPad = mode == 0 ? 1.0f : (mode == 1 ? 1.18f : 1.28f);
+                opts.volumetric.bodyYawRad = -0.52f;
+                opts.volumetric.bodyPitchRad = 0.3f;
+                opts.volumetric.parallaxStrength = 0.25f;
+                c.drawPbgraBlit(mip.pbgra.data(), mip.width, mip.height, {-90, -96, 90, 96}, opts);
+                return c;
+            };
+            const auto a = render(sparse), b = render(full);
+            int maxAlphaError = 0;
+            for (size_t i = 3; i < a.byteSize(); i += 4) {
+                maxAlphaError = std::max(maxAlphaError, std::abs(int(a.data()[i]) - int(b.data()[i])));
+            }
+            EXPECT(maxAlphaError <= 2);
+        }
+    }
+    std::cout << "[PASS] testSparseSpriteBounds\n";
 }
 
 void testGestureTracker() {
@@ -416,7 +463,7 @@ void testCrossMonitorChase() {
         EXPECT(arriveFrame > 0 && arriveFrame <= 84); // <= 1.4s arrival!
     }
 
-    // 2. Full theme onMonitorChanged check (Cat & Anya must NOT teleport on real monitor switch!)
+    // 2. Cat and the legacy DeepSeek sticker must stay continuous across monitor switches.
     {
         ThemeRuntimeOptions ro{};
         ro.scale = 1.0f;
@@ -441,6 +488,7 @@ void testCrossMonitorChase() {
         EXPECT(afterCenterX < 2050.0f);
 
         AgentTheme ds(AgentKind::DeepSeek);
+        ro.variantIndex = kLegacyDeepSeekStickerVariant;
         ds.initialize(ro);
         ds.onMonitorChanged(mon1, 1.0f, {1780.0f, 500.0f});
         LayerRequest ab = ds.characterLayerRequest();
@@ -887,11 +935,14 @@ void generateContactSheets() {
         printCanvasReport("sheet_toothless", sheet);
     }
 
-    // 3. sheet_pounce.png (3 rows x 4 cols: Cat, Toothless, DeepSeek x [Run, Prep, Air, Land])
+    ThemeRuntimeOptions stickerOpts = opts;
+    stickerOpts.variantIndex = kLegacyDeepSeekStickerVariant;
+
+    // 3. sheet_pounce.png (Cat, Toothless, legacy DeepSeek sticker x [Run, Prep, Air, Land])
     {
         CatTheme cat; cat.initialize(opts);
         ToothlessTheme dragon; dragon.initialize(opts);
-        AgentTheme ds(AgentKind::DeepSeek); ds.initialize(opts);
+        AgentTheme ds(AgentKind::DeepSeek); ds.initialize(stickerOpts);
 
         Canvas2D sheet(720, 540);
         fillBackdrop(sheet, sheetBg);
@@ -934,7 +985,7 @@ void generateContactSheets() {
                 float airH = (c == 2) ? 32.0f : 0.0f;
                 float stride = (c == 0) ? 1.45f : 0.45f * kTau;
                 static_cast<HumanoidTheme&>(ds).renderStateSample(
-                    sheet, HumanoidExpr::Normal, 0, {x, 514.0f}, 1.00f, 0.45f, 1.0f,
+                    sheet, HumanoidExpr::Normal, stickerOpts.variantIndex, {x, 514.0f}, 1.00f, 0.45f, 1.0f,
                     states[c], stride, airH, 1.0f);
             }
         }
@@ -974,7 +1025,7 @@ void generateContactSheets() {
         printCanvasReport("sheet_cursors", sheet);
     }
 
-    // 5. sheet_deepseek_variants.png (single retained DeepSeek hd variant x [Idle, Action, Run, Pounce, Sleep])
+    // 5. sheet_deepseek_variants.png (legacy DeepSeek sticker x [Idle, Action, Run, Pounce, Sleep])
     {
         const int cw = 192, ch = 208;
         Canvas2D sheet(cw * 5, ch);
@@ -987,8 +1038,7 @@ void generateContactSheets() {
             {HumanoidExpr::Normal,  ChaseState::PounceAir,    16.0f},
             {HumanoidExpr::Sleep,   ChaseState::Idle,          0.0f}
         };
-        ThemeRuntimeOptions vo = opts;
-        vo.variantIndex = 0;
+        ThemeRuntimeOptions vo = stickerOpts;
         vo.bodyType = BodyType::Chibi;
         AgentTheme ds(AgentKind::DeepSeek);
         EXPECT(ds.initialize(vo));
@@ -996,7 +1046,7 @@ void generateContactSheets() {
         for (int p = 0; p < 5; ++p) {
             Canvas2D cell(cw, ch);
             static_cast<HumanoidTheme&>(ds).renderStateSample(
-                cell, poses[p].expr, 0, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.45f, 1.0f,
+                cell, poses[p].expr, vo.variantIndex, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.45f, 1.0f,
                 poses[p].loco, 0.8f, poses[p].airH, 1.0f);
             sheet.drawPbgra(cell.data(), cw, ch,
                             RectF{static_cast<float>(p * cw), 0.0f,
@@ -1015,7 +1065,7 @@ void generateContactSheets() {
         drawCandidateBadgeLocal(dst, {x0 + 22.0f, y0 + 22.0f}, tag, acc);
     };
 
-    // 6. sheet_zoomed_closeup.png (2x2 grid at 2.3x-2.5x close-up: Cat, Night Fury, Light Fury, DeepSeek hd)
+    // 6. sheet_zoomed_closeup.png (Cat, Night Fury, Light Fury, legacy DeepSeek sticker)
     {
         const int cw = 400, ch = 420;
         Canvas2D sheet(cw * 2, ch * 2);
@@ -1046,18 +1096,17 @@ void generateContactSheets() {
             dragon.renderStateSample(sheet, ToothlessTheme::DragonState::Idle, 0.2f, -0.35f,
                                      {cw * 0.5f, ch * 1.74f}, 2.3f, true, 1.0f);
         }
-        // Cell (1,1): DeepSeek hd 2.5x
+        // Cell (1,1): legacy DeepSeek sticker 2.5x
         {
             drawCloseupCard(sheet, 1, 1, cw, ch, '4', ColorF::fromHex(0x4968A8));
-            ThemeRuntimeOptions vo = opts;
-            vo.variantIndex = 0;
+            ThemeRuntimeOptions vo = stickerOpts;
             vo.scale = 2.5f;
             vo.bodyType = BodyType::Chibi;
             AgentTheme ds(AgentKind::DeepSeek);
             EXPECT(ds.initialize(vo));
             ds.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {960.0f, 540.0f});
             static_cast<HumanoidTheme&>(ds).renderStateSample(
-                sheet, HumanoidExpr::Normal, 0,
+                sheet, HumanoidExpr::Normal, vo.variantIndex,
                 {cw * 1.5f, ch * 1.88f},
                 2.5f, 0.45f, 1.0f, ChaseState::Idle, 0.0f, 0.0f, 1.0f);
         }
@@ -1118,7 +1167,10 @@ void testThemesAndRender() {
     if (const auto* e = reg.findById("dog")) EXPECT(e->meta.variants.size() == 5);
     if (const auto* e = reg.findById("toothless")) EXPECT(e->meta.variants.size() == 2);
     if (const auto* e = reg.findById("cat")) EXPECT(e->meta.variants.size() == 2);
-    if (const auto* e = reg.findById("deepseek")) EXPECT(e->meta.variants.size() == 1);
+    if (const auto* e = reg.findById("deepseek")) {
+        EXPECT(e->meta.variants.size() == 2);
+        EXPECT(!e->meta.variants.empty() && e->meta.variants[0].isStatic);
+    }
 
     // Test both default cursor-chase (0,0) AND custom lower-right offset (92,98).
     for (Vec2 off : {Vec2{0.0f, 0.0f}, Vec2{92.0f, 98.0f}}) {
@@ -1177,7 +1229,7 @@ void testAgentRenderPerformance() {
     opts.pngDecoder = platform::decodePngBytes;
 
     {
-        opts.variantIndex = 0;
+        opts.variantIndex = kLegacyDeepSeekStickerVariant;
         AgentTheme ag(AgentKind::DeepSeek);
         EXPECT(ag.initialize(opts));
         ag.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {600.0f, 500.0f});
@@ -1197,7 +1249,7 @@ void testAgentRenderPerformance() {
         }
         auto t1 = std::chrono::steady_clock::now();
         double avgMs = std::chrono::duration<double, std::milli>(t1 - t0).count() / kFrames;
-        std::cout << "[PERF] deepseek_v0 avg_frame_ms=" << std::fixed << std::setprecision(3) << avgMs << "\n";
+        std::cout << "[PERF] deepseek_legacy_sticker avg_frame_ms=" << std::fixed << std::setprecision(3) << avgMs << "\n";
         EXPECT(avgMs < 4.0);
     }
     std::cout << "[PASS] testAgentRenderPerformance\n";
@@ -1420,7 +1472,7 @@ void testHumanoidStrideAndSubpixelPerf() {
     opts.pngDecoder = platform::decodePngBytes;
 
     {
-        opts.variantIndex = 0;
+        opts.variantIndex = kLegacyDeepSeekStickerVariant;
         AgentTheme ds(AgentKind::DeepSeek);
         EXPECT(ds.initialize(opts));
         ds.onMonitorChanged(RectI{0, 0, 3840, 2160}, 1.75f, {1200.0f, 1000.0f});
@@ -1447,8 +1499,8 @@ void testHumanoidStrideAndSubpixelPerf() {
         }
         auto t1 = std::chrono::steady_clock::now();
         double avgMs = std::chrono::duration<double, std::milli>(t1 - t0).count() / kFrames;
-        std::cout << "[PERF@175%] deepseek_v0 size=" << req.width << "x" << req.height
-                  << "DIP (" << pxW << "x" << pxH << "px) runFrames=" << ds.runFrameCount(0)
+        std::cout << "[PERF@175%] deepseek_legacy_sticker size=" << req.width << "x" << req.height
+                  << "DIP (" << pxW << "x" << pxH << "px) runFrames=" << ds.runFrameCount(opts.variantIndex)
                   << " avg_ms=" << std::fixed << std::setprecision(3) << avgMs << "\n";
         EXPECT(avgMs < 3.5);
     }
@@ -1517,6 +1569,7 @@ void testChaseSpeedCompletionTimeScaling() {
 
 void testHumanoidVolumetric3DTurn() {
     ThemeRuntimeOptions opts{};
+    opts.variantIndex = kLegacyDeepSeekStickerVariant;
     opts.scale = 1.0f;
     opts.offset = {0.0f, 0.0f};
     opts.pngDecoder = platform::decodePngBytes;
@@ -1529,7 +1582,7 @@ void testHumanoidVolumetric3DTurn() {
         int widths[7]{};
         for (int c = 0; c < 7; ++c) {
             Canvas2D tmp(192, 224);
-            ds.renderTurnSample(tmp, 0, angles[c], 0.0f,
+            ds.renderTurnSample(tmp, opts.variantIndex, angles[c], 0.0f,
                                 ChaseState::AccelerateRun, 1.1f, {96.0f, 184.0f}, 1.0f, 1.0f);
             PixelStats st = tmp.computeStats(24);
             EXPECT(st.opaqueCount > 200);
@@ -1540,7 +1593,7 @@ void testHumanoidVolumetric3DTurn() {
         for (int c = 0; c < 7; ++c) {
             EXPECT(widths[c] >= static_cast<int>(frontW * 0.62f));
         }
-        std::cout << "[3D-TURN] deepseek_hd widths=["
+        std::cout << "[3D-TURN] deepseek_legacy_sticker widths=["
                   << widths[0] << "," << widths[1] << "," << widths[2] << ","
                   << widths[3] << "," << widths[4] << "," << widths[5] << ","
                   << widths[6] << "] front=" << frontW << "\n";
@@ -1549,7 +1602,7 @@ void testHumanoidVolumetric3DTurn() {
     // Idle cursor-look 3D parallax check (left vs right changes rendered image, foot anchor steady!).
     {
         auto renderIdleLook = [&](float dxCursor, PixelStats& outStats) -> uint64_t {
-            ds.setVariant(0);
+            ds.setVariant(opts.variantIndex);
             ds.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {900.0f, 540.0f});
             for (int f = 0; f < 30; ++f) {
                 InputSnapshot snap{};
@@ -1572,12 +1625,12 @@ void testHumanoidVolumetric3DTurn() {
         EXPECT(std::abs(stL.maxY - stR.maxY) <= 3);
     }
 
-    // Contact sheet: sheet_humanoid_3d_turn.png (DeepSeek hd x 7 turn angles)
+    // Contact sheet: sheet_humanoid_3d_turn.png (legacy DeepSeek sticker x 7 turn angles)
     Canvas2D sheet(7 * 140, 156);
     fillBackdrop(sheet, ColorF::fromHex(0xECEEF2));
     for (int c = 0; c < 7; ++c) {
         Vec2 pivot{c * 140.0f + 70.0f, 132.0f};
-        ds.renderTurnSample(sheet, 0, angles[c], 0.0f,
+        ds.renderTurnSample(sheet, opts.variantIndex, angles[c], 0.0f,
                             ChaseState::AccelerateRun, 1.1f, pivot, 1.10f, 1.0f);
     }
     EXPECT(sheet.savePng("sheet_humanoid_3d_turn.png"));
@@ -1917,19 +1970,20 @@ void testMemoryHygieneAndLazyResources() {
         EXPECT(c.byteSize() == 0u && c.width() == 0 && c.height() == 0);
     }
 
-    // 2. HumanoidTheme lazy single-variant residency (clamped safely with 1 retained variant)
+    // 2. Re-selecting the legacy DeepSeek sticker keeps a single sprite pack resident.
     //    plus Cat/Toothless multi-variant switching sanity check.
     {
         ThemeRuntimeOptions opts{};
-        opts.variantIndex = 0;
+        opts.variantIndex = kLegacyDeepSeekStickerVariant;
         opts.scale = 1.0f;
         opts.pngDecoder = platform::decodePngBytes;
         AgentTheme ds(AgentKind::DeepSeek);
         EXPECT(ds.initialize(opts));
         EXPECT(ds.loadedVariantCount() == 1);
-        ds.setVariant(0);
+        ds.setVariant(opts.variantIndex);
         EXPECT(ds.loadedVariantCount() == 1);
 
+        opts.variantIndex = 0;
         CatTheme cat;
         EXPECT(cat.initialize(opts));
         cat.setVariant(1);
@@ -1986,7 +2040,7 @@ void testGpuD3D12VolumetricRenderAndBenchmark() {
     fillBackdrop(sheet, ColorF::fromHex(0xECEEF2));
 
     {
-        opts.variantIndex = 0;
+        opts.variantIndex = kLegacyDeepSeekStickerVariant;
         EXPECT(ds.initialize(opts));
         ds.onMonitorChanged(RectI{0, 0, 3840, 2160}, dpi, {1200.0f, 1000.0f});
         for (int f = 0; f < 16; ++f) {
@@ -2041,7 +2095,7 @@ void testGpuD3D12VolumetricRenderAndBenchmark() {
         }
         auto b1 = std::chrono::steady_clock::now();
         double buildAvgMs = std::chrono::duration<double, std::milli>(b1 - b0).count() / 200.0;
-        std::cout << "[PERF-GPU@175%] deepseek_hd"
+        std::cout << "[PERF-GPU@175%] deepseek_legacy_sticker"
                   << " build_cpu_ms=" << std::fixed << std::setprecision(4) << buildAvgMs
                   << " gpu_rb_ms=" << std::setprecision(3) << gpuMs
                   << " opaque_ratio=" << std::setprecision(3) << ratio << "\n";
@@ -2196,6 +2250,7 @@ void testD3D12OverlayClickThrough() {
     EXPECT(gpuDev->isAvailable());
 
     ThemeRuntimeOptions opts{};
+    opts.variantIndex = kLegacyDeepSeekStickerVariant;
     opts.scale = 1.0f;
     opts.offset = {0.0f, 0.0f};
     opts.pngDecoder = platform::decodePngBytes;
@@ -2403,21 +2458,99 @@ void testGpuD3D12SettingsUiAndSwitching() {
 #endif
 }
 
+void testDeepSeekStaticFigure() {
+    ControllerOptions options{};
+    options.themeOverride = "deepseek";
+    options.sizeOverride = 1.0f;
+    options.pngDecoder = platform::decodePngBytes;
+    options.registerThemesFn = registerAllThemes;
+    AppController ctrl;
+    EXPECT(ctrl.init(options));
+    EXPECT(ctrl.config().variantIndex == 0);
+    InputSnapshot in{};
+    in.cursorPos = {410, 300};
+    constexpr double dt = 1.0 / 120.0;
+    auto frame = [&]() {
+        in.time += dt;
+        return ctrl.stepFrame(in, dt, true);
+    };
+
+    Canvas2D sheet(880, 364);
+    fillBackdrop(sheet, ColorF::fromHex(0xF1F3FA));
+    sheet.fillRoundedRect({0, 234, 880, 364}, 0, 0, ColorF::fromHex(0x242A40));
+    uint64_t hashes[4]{};
+    for (int i = 0; i < 4; ++i) {
+        ctrl.setCosplay("", i % 2 ? "basin" : "", i >= 2 ? "none" : "");
+        for (int dpi = 2; dpi >= 1; --dpi) {
+            in.dpiScale = static_cast<float>(dpi);
+            const auto output = frame();
+            EXPECT(output.charReq.visible && output.charReq.pixelsDirty);
+            EXPECT(!output.propReq.visible);
+            const auto& image = ctrl.charCanvas();
+            const auto bounds = image.computeStats(100);
+            EXPECT(bounds.opaqueCount > static_cast<size_t>(3000 * dpi * dpi));
+            EXPECT(bounds.minX > 0 && bounds.minY > 0);
+            EXPECT(bounds.maxX < image.width() - 1 && bounds.maxY < image.height() - 1);
+            const float x = i * 220.0f + (220.0f - image.width()) * 0.5f;
+            const float y = (dpi == 2 ? 117.0f : 299.0f) - image.height() * 0.5f;
+            sheet.drawPbgra(image.data(), image.width(), image.height(),
+                            {x, y, x + image.width(), y + image.height()});
+            if (dpi == 1) hashes[i] = image.pixelHash();
+        }
+        for (int j = 0; j < i; ++j) EXPECT(hashes[i] != hashes[j]);
+    }
+    EXPECT(sheet.savePng("sheet_deepseek_figure.png"));
+    ctrl.resetCosplay();
+    const auto before = frame().charReq;
+    EXPECT(before.pixelsDirty && ctrl.charCanvas().pixelHash() == hashes[0]);
+    in.cursorPos = in.cursorPos + Vec2{155, -80};
+    in.leftClicked = in.dragging = true;
+    in.wheelDeltaY = 120;
+    const auto after = frame();
+    EXPECT(!after.charReq.pixelsDirty && !after.propReq.visible);
+    EXPECT(after.charReq.screenX == before.screenX + 155 && after.charReq.screenY == before.screenY - 80);
+    EXPECT(ctrl.charCanvas().pixelHash() == hashes[0]);
+    in.leftClicked = in.dragging = false;
+    in.wheelDeltaY = 0;
+    ctrl.setOffset({-30.0f, 11.0f});
+    const auto shifted = frame().charReq;
+    EXPECT(shifted.screenX == after.charReq.screenX - 30 && shifted.screenY == after.charReq.screenY + 11);
+    ctrl.setScale(1.5f);
+    in.cursorPos = {-1, 1079};
+    in.dpiScale = 1.75f;
+    in.monitorRect = {-1920, 0, 0, 1080};
+    ctrl.onMonitorChanged(in.monitorRect, in.dpiScale, in.cursorPos);
+    const auto edge = frame().charReq;
+    EXPECT(edge.pixelsDirty && edge.width > before.width);
+    EXPECT(edge.screenX + ctrl.charCanvas().width() <= in.monitorRect.right);
+    EXPECT(edge.screenY + ctrl.charCanvas().height() <= in.monitorRect.bottom);
+    ctrl.setVariant(kLegacyDeepSeekStickerVariant);
+    EXPECT(frame().charReq.visible);
+    ctrl.setVariant(0);
+    EXPECT(frame().charReq.pixelsDirty);
+    EXPECT(!frame().charReq.pixelsDirty);
+    std::cout << "[PASS] testDeepSeekStaticFigure\n";
+}
+
 void testCosplayStationOutfitAndHeadwear() {
     // 1. Catalog & config round-trip persistence
     const auto& cat = cosplayCatalog();
     EXPECT(cat.size() == 1);
-    {
+    EXPECT(normalizeCosplayId("deepseek", "deepseek", true).empty());
+    EXPECT(normalizeCosplayId("deepseek", "basin", true) == "basin");
+    EXPECT(normalizeCosplayId("deepseek", "basin", false).empty());
+    EXPECT(normalizeAppendageId("deepseek", "basin").empty());
+    for (const char* headwear : {"", "none", "basin"}) {
         auto tmp = std::filesystem::temp_directory_path() / "animated_cursor_cosplay_cfg.ini";
         AppConfig a;
         a.themeId = "deepseek";
-        a.cosplayHeadwear = "none";
+        a.cosplayHeadwear = headwear;
         a.cosplayAppendage = "none";
         EXPECT(a.save(tmp));
         AppConfig b;
         EXPECT(b.load(tmp));
         EXPECT(b.themeId == "deepseek");
-        EXPECT(b.cosplayHeadwear == "none");
+        EXPECT(b.cosplayHeadwear == headwear);
         EXPECT(b.cosplayAppendage == "none");
         std::error_code ec;
         std::filesystem::remove(tmp, ec);
@@ -2442,7 +2575,7 @@ void testCosplayStationOutfitAndHeadwear() {
 
     RgbaImage raw, crown;
     EXPECT(loadWardrobePoseImage("deepseek", "hd", HumanoidPose::Idle, 0, platform::decodePngBytes, raw));
-    loadWardrobePoseImage("deepseek", "hd", HumanoidPose::Action, 0, platform::decodePngBytes, crown);
+    EXPECT(loadWardrobePoseImage("deepseek", "hd", HumanoidPose::Action, 0, platform::decodePngBytes, crown));
     SplitCharacterLayers layers = splitCharacterSprite(raw, "deepseek", false, crown.valid() ? &crown : nullptr);
     EXPECT(layers.headFace.hasOpaquePixels());
     EXPECT(layers.outfit.hasOpaquePixels());
@@ -2451,14 +2584,33 @@ void testCosplayStationOutfitAndHeadwear() {
     drawRawInCell(0, layers.headwear);
     drawRawInCell(1, layers.outfit);
 
-    // Strip basin & hide tail check
-    CosplayComposeParams cpNoBasin{"deepseek", "", "none", "", HumanoidPose::Idle, 0, false};
-    RgbaImage noBasin = composeCosplayImage(raw, nullptr, nullptr, crown.valid() ? &crown : nullptr, cpNoBasin);
+    // Idle contains the basin, Action contains the unobstructed headband.
+    // A legacy "none" selection must still look exactly like the new default.
+    auto compose = [&](HumanoidPose pose, std::string_view headwear) {
+        CosplayComposeParams params{"deepseek", "", headwear, "", pose, 0, false};
+        const auto& source = pose == HumanoidPose::Action ? crown : raw;
+        return composeCosplayImage(source, nullptr, &raw, &crown, params);
+    };
+    RgbaImage noBasin = compose(HumanoidPose::Idle, "");
     EXPECT(noBasin.hasOpaquePixels());
+    EXPECT(noBasin.pbgra != raw.pbgra);
+    EXPECT(compose(HumanoidPose::Idle, "none").pbgra == noBasin.pbgra);
+    EXPECT(compose(HumanoidPose::Idle, "basin").pbgra == raw.pbgra);
+    EXPECT(compose(HumanoidPose::Action, "").pbgra == crown.pbgra);
+    EXPECT(compose(HumanoidPose::Action, "basin").pbgra != crown.pbgra);
     drawRawInCell(2, noBasin);
 
-    CosplayComposeParams cpNoTail{"deepseek", "", "none", "none", HumanoidPose::Idle, 0, false};
-    RgbaImage noTail = composeCosplayImage(raw, nullptr, nullptr, crown.valid() ? &crown : nullptr, cpNoTail);
+    for (const char* headwear : {"", "basin"}) {
+        CosplayComposeParams params{"deepseek", "", headwear, "", HumanoidPose::Idle, 0, false};
+        auto withTail = composeCosplayLayered(raw, nullptr, nullptr, nullptr, &crown, params);
+        EXPECT(withTail.tail.hasOpaquePixels());
+        params.appendageId = "none";
+        auto hidden = composeCosplayLayered(raw, nullptr, nullptr, nullptr, &crown, params);
+        EXPECT(hidden.mainBody.hasOpaquePixels());
+        EXPECT(!hidden.tail.hasOpaquePixels());
+    }
+    CosplayComposeParams cpNoTail{"deepseek", "", "", "none", HumanoidPose::Idle, 0, false};
+    RgbaImage noTail = composeCosplayImage(raw, nullptr, nullptr, &crown, cpNoTail);
     EXPECT(noTail.hasOpaquePixels());
     drawRawInCell(3, noTail);
 
@@ -2467,7 +2619,7 @@ void testCosplayStationOutfitAndHeadwear() {
 
     // 3. End-to-end accessory toggle + GPU volumetric scene check
     ThemeRuntimeOptions opts{};
-    opts.variantIndex = 0; // hd with basin & tail
+    opts.variantIndex = kLegacyDeepSeekStickerVariant; // HD sticker with headband and tail
     opts.scale = 1.0f;
     opts.pngDecoder = platform::decodePngBytes;
     AgentTheme ds(AgentKind::DeepSeek);
@@ -2477,7 +2629,7 @@ void testCosplayStationOutfitAndHeadwear() {
     ds.renderCharacter(baseCanvas, 1.0f);
     const uint64_t baseHash = baseCanvas.pixelHash();
 
-    ds.setCosplay("", "none", "none");
+    ds.setCosplay("", "basin", "none");
     Canvas2D strippedCanvas(160, 192);
     ds.renderCharacter(strippedCanvas, 1.0f);
     EXPECT(strippedCanvas.hasAnyOpaquePixel());
@@ -2591,10 +2743,10 @@ double computeMeanAbsDiff(const Canvas2D& a, const Canvas2D& b) {
 void testNoHeadTransparentCutoutHoles() {
     struct Combo { int var; const char* hw; const char* app; };
     const Combo combos[] = {
-        {0, "",     ""},
-        {0, "none", ""},
-        {0, "",     "none"},
-        {0, "none", "none"}
+        {kLegacyDeepSeekStickerVariant, "",      ""},
+        {kLegacyDeepSeekStickerVariant, "basin", ""},
+        {kLegacyDeepSeekStickerVariant, "",      "none"},
+        {kLegacyDeepSeekStickerVariant, "basin", "none"}
     };
 
     ThemeRuntimeOptions opts{};
@@ -2736,12 +2888,14 @@ void testScrollWheelSomersaultAndSpin() {
         outHzAfter = theme.recommendedHz(120);
     };
 
-    ThemeRuntimeOptions opts{};
-    opts.scale = 1.0f;
-    opts.pngDecoder = platform::decodePngBytes;
+    ThemeRuntimeOptions wheelOpts{};
+    wheelOpts.scale = 1.0f;
+    wheelOpts.pngDecoder = platform::decodePngBytes;
 
-    // 1. Directionality & axis separation across DeepSeek, Cat, and Toothless.
-    auto checkTheme = [&](std::function<std::unique_ptr<ITheme>()> factory) {
+    // 1. Directionality & axis separation across the legacy DeepSeek sticker, Cat, Dog and Toothless.
+    auto checkTheme = [&](std::function<std::unique_ptr<ITheme>()> factory, int variant = 0) {
+        ThemeRuntimeOptions opts = wheelOpts;
+        opts.variantIndex = variant;
         Canvas2D cUp, cDn, cRt, cLt, cLeg, cIdle;
         double hzMid = 0.0, hzSettled = 0.0;
         { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 0, 0, 0, 8, cIdle, hzSettled); }
@@ -2762,13 +2916,15 @@ void testScrollWheelSomersaultAndSpin() {
         { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 120, 0, 0, 120, cEnd, hzEnd); }
         EXPECT(hzEnd < 120.0);
     };
-    checkTheme([]() { return std::make_unique<AgentTheme>(AgentKind::DeepSeek); });
+    checkTheme([]() { return std::make_unique<AgentTheme>(AgentKind::DeepSeek); }, kLegacyDeepSeekStickerVariant);
     checkTheme([]() { return std::make_unique<CatTheme>(); });
     checkTheme([]() { return std::make_unique<DogTheme>(); });
     checkTheme([]() { return std::make_unique<ToothlessTheme>(); });
 
     // 1b. Small high-res side-wheel deltas (wx=15), tilt-wheel crosstalk (wx=120, wy=15), and exact ties (wx=wy=120).
-    auto checkSmallAndCrosstalk = [&](std::function<std::unique_ptr<ITheme>()> factory) {
+    auto checkSmallAndCrosstalk = [&](std::function<std::unique_ptr<ITheme>()> factory, int variant = 0) {
+        ThemeRuntimeOptions opts = wheelOpts;
+        opts.variantIndex = variant;
         Canvas2D cIdle, cSmallRt, cRt, cCross, cUp, cTie;
         double hzIdle = 0.0, hzSmall = 0.0, hzRt = 0.0, hzCross = 0.0, hzUp = 0.0, hzTie = 0.0;
         { auto t = factory(); EXPECT(t->initialize(opts)); stepWheel(*t, 0, 0, 0, 8, cIdle, hzIdle); }
@@ -2783,7 +2939,7 @@ void testScrollWheelSomersaultAndSpin() {
         EXPECT(hzCross >= 119.0);
         EXPECT(cTie.pixelHash() == cUp.pixelHash());
     };
-    checkSmallAndCrosstalk([]() { return std::make_unique<AgentTheme>(AgentKind::DeepSeek); });
+    checkSmallAndCrosstalk([]() { return std::make_unique<AgentTheme>(AgentKind::DeepSeek); }, kLegacyDeepSeekStickerVariant);
     checkSmallAndCrosstalk([]() { return std::make_unique<CatTheme>(); });
     checkSmallAndCrosstalk([]() { return std::make_unique<DogTheme>(); });
     checkSmallAndCrosstalk([]() { return std::make_unique<ToothlessTheme>(); });
@@ -2802,8 +2958,9 @@ void testScrollWheelSomersaultAndSpin() {
 
     // 2. Contact sheet: sheet_scroll_wheel.png (4 rows x 7 angles) + zero clipping check.
     AgentTheme ds(AgentKind::DeepSeek);
-    opts.bodyType = BodyType::Chibi;
-    EXPECT(ds.initialize(opts));
+    wheelOpts.variantIndex = kLegacyDeepSeekStickerVariant;
+    wheelOpts.bodyType = BodyType::Chibi;
+    EXPECT(ds.initialize(wheelOpts));
     const int cw = 180, ch = 204;
     Canvas2D sheet(cw * 7, ch * 4);
     fillBackdrop(sheet, ColorF::fromHex(0xECEEF2));
@@ -2814,7 +2971,7 @@ void testScrollWheelSomersaultAndSpin() {
             const float u = static_cast<float>(c) / 6.0f;
             const float ang = u * kTau * dir;
             Canvas2D cell(cw, ch);
-            ds.renderWheelSample(cell, 0, isFlip ? ang : 0.0f, isFlip ? 0.0f : ang, dir,
+            ds.renderWheelSample(cell, wheelOpts.variantIndex, isFlip ? ang : 0.0f, isFlip ? 0.0f : ang, dir,
                                  {cw * 0.5f, ch * 0.87f}, 1.0f, 1.0f);
             PixelStats st = cell.computeStats(24);
             EXPECT(st.opaqueCount > 400);
@@ -2868,7 +3025,7 @@ void testBodyTypeProportionWarp() {
         std::filesystem::remove(tmpIni, ec);
     }
 
-    // 2. Contact sheet: DeepSeek hd x 3 body types
+    // 2. Contact sheet: legacy DeepSeek sticker x 3 body types
     const BodyType types[3] = {BodyType::Standard, BodyType::Chibi, BodyType::Mini};
     const int cw = 192, ch = 204;
     Canvas2D sheet(cw * 3, ch);
@@ -2883,7 +3040,7 @@ void testBodyTypeProportionWarp() {
         uint64_t hashes[3]{};
         for (int c = 0; c < 3; ++c) {
             ThemeRuntimeOptions opts{};
-            opts.variantIndex = 0;
+            opts.variantIndex = kLegacyDeepSeekStickerVariant;
             opts.scale = 1.0f;
             opts.bodyType = types[c];
             opts.pngDecoder = platform::decodePngBytes;
@@ -2939,7 +3096,7 @@ void testDeepSeekLive2DAndComponentPhysics() {
     EXPECT(gpuDev != nullptr && gpuDev->isAvailable());
 #endif
 
-    // 1. Retained DeepSeek hd variant contact sheet (5 poses) + head hole check
+    // 1. Legacy DeepSeek sticker contact sheet (5 poses) + head hole check
     const int cw = 188, ch = 204;
     Canvas2D liveSheet(cw * 5, ch);
     fillBackdrop(liveSheet, ColorF::fromHex(0xECEEF2));
@@ -2953,7 +3110,7 @@ void testDeepSeekLive2DAndComponentPhysics() {
     };
     {
         ThemeRuntimeOptions opts{};
-        opts.variantIndex = 0;
+        opts.variantIndex = kLegacyDeepSeekStickerVariant;
         opts.scale = 1.0f;
         opts.bodyType = BodyType::Chibi;
         opts.pngDecoder = platform::decodePngBytes;
@@ -2963,7 +3120,7 @@ void testDeepSeekLive2DAndComponentPhysics() {
         HumanoidTheme& dsBase = ds;
         for (int p = 0; p < 5; ++p) {
             Canvas2D cell(cw, ch);
-            dsBase.renderStateSample(cell, poses[p].expr, 0, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.45f, 1.0f,
+            dsBase.renderStateSample(cell, poses[p].expr, opts.variantIndex, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.45f, 1.0f,
                                      poses[p].loco, 0.8f, (p == 3) ? 12.0f : 0.0f, 1.0f);
             PixelStats st = cell.computeStats(24);
             EXPECT(st.opaqueCount > 600);
@@ -2997,10 +3154,10 @@ void testDeepSeekLive2DAndComponentPhysics() {
     EXPECT(liveSheet.savePng("sheet_deepseek_live2d.png"));
     printCanvasReport("sheet_deepseek_live2d", liveSheet);
 
-    // 2. Verify hd with stripped basin & hidden tail
+    // 2. Verify legacy "none" headwear with hidden tail
     {
         ThemeRuntimeOptions opts{};
-        opts.variantIndex = 0;
+        opts.variantIndex = kLegacyDeepSeekStickerVariant;
         opts.scale = 1.0f;
         opts.cosplayHeadwear = "none";
         opts.cosplayAppendage = "none";
@@ -3009,26 +3166,27 @@ void testDeepSeekLive2DAndComponentPhysics() {
         EXPECT(ds.initialize(opts));
         ds.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
         Canvas2D c(cw, ch);
-        static_cast<HumanoidTheme&>(ds).renderStateSample(c, HumanoidExpr::Normal, 0, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.25f);
+        static_cast<HumanoidTheme&>(ds).renderStateSample(
+            c, HumanoidExpr::Normal, opts.variantIndex, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.25f);
         EXPECT(c.computeStats(24).opaqueCount > 800);
         EXPECT(countEnclosedHeadHoles(c.data(), cw, ch, 32) == 0);
     }
 
-    // 3. Componentized DeepSeek accessory toggling sheet (default, no basin, no tail, no basin+tail)
+    // 3. Idle and Action use opposite source headwear. Check all four combinations on both.
     struct AppCombo { const char* hw; const char* app; };
     const AppCombo appCombos[4] = {
         {"",     ""},
-        {"none", ""},
+        {"basin", ""},
         {"",     "none"},
-        {"none", "none"}
+        {"basin", "none"}
     };
-    Canvas2D appSheet(cw * 4, ch);
+    Canvas2D appSheet(cw * 4, ch * 2);
     fillBackdrop(appSheet, ColorF::fromHex(0xECEEF2));
-    uint64_t baseHash = 0;
+    uint64_t hashesByPose[2][4]{};
     for (int i = 0; i < 4; ++i) {
         const auto& ac = appCombos[i];
         ThemeRuntimeOptions cosOpts{};
-        cosOpts.variantIndex = 0;
+        cosOpts.variantIndex = kLegacyDeepSeekStickerVariant;
         cosOpts.scale = 1.0f;
         cosOpts.cosplayHeadwear = ac.hw;
         cosOpts.cosplayAppendage = ac.app;
@@ -3036,15 +3194,18 @@ void testDeepSeekLive2DAndComponentPhysics() {
         AgentTheme cosT(AgentKind::DeepSeek);
         EXPECT(cosT.initialize(cosOpts));
         cosT.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
-        Canvas2D cosC(cw, ch);
-        static_cast<HumanoidTheme&>(cosT).renderStateSample(cosC, HumanoidExpr::Normal, 0, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.25f);
-        EXPECT(cosC.computeStats(24).opaqueCount > 800);
-        if (i == 0) baseHash = cosC.pixelHash();
-        else EXPECT(cosC.pixelHash() != baseHash);
-        EXPECT(countEnclosedHeadHoles(cosC.data(), cw, ch, 32) == 0);
-        appSheet.drawPbgra(cosC.data(), cw, ch,
-                           RectF{static_cast<float>(i * cw), 0.0f,
-                                 static_cast<float>((i + 1) * cw), static_cast<float>(ch)});
+        for (int row = 0; row < 2; ++row) {
+            Canvas2D cosC(cw, ch);
+            const auto expr = row == 0 ? HumanoidExpr::Normal : HumanoidExpr::Excited;
+            static_cast<HumanoidTheme&>(cosT).renderStateSample(
+                cosC, expr, cosOpts.variantIndex, {cw * 0.5f, ch * 0.87f}, 1.0f, 0.25f);
+            EXPECT(cosC.computeStats(24).opaqueCount > 800);
+            hashesByPose[row][i] = cosC.pixelHash();
+            for (int prev = 0; prev < i; ++prev) EXPECT(hashesByPose[row][i] != hashesByPose[row][prev]);
+            EXPECT(countEnclosedHeadHoles(cosC.data(), cw, ch, 32) == 0);
+            appSheet.drawPbgra(cosC.data(), cw, ch,
+                               RectF{float(i * cw), float(row * ch), float((i + 1) * cw), float((row + 1) * ch)});
+        }
     }
     EXPECT(appSheet.savePng("sheet_component_appendages.png"));
     printCanvasReport("sheet_component_appendages", appSheet);
@@ -3054,7 +3215,7 @@ void testDeepSeekLive2DAndComponentPhysics() {
     fillBackdrop(physSheet, ColorF::fromHex(0xECEEF2));
     {
         ThemeRuntimeOptions opts{};
-        opts.variantIndex = 0;
+        opts.variantIndex = kLegacyDeepSeekStickerVariant;
         opts.scale = 1.0f;
         opts.bodyType = BodyType::Chibi;
         opts.pngDecoder = platform::decodePngBytes;
@@ -3091,7 +3252,7 @@ void testDeepSeekLive2DAndComponentPhysics() {
                 if (col == 3) {
                     gpu::GpuFrameScene scene;
                     EXPECT(theme.buildGpuScene(scene, 1.0f));
-                    std::cout << "[ARTICULATED-GPU] ds_hd"
+                    std::cout << "[ARTICULATED-GPU] deepseek_legacy_sticker"
                               << " sprites=" << scene.sprites.size()
                               << " meshes2D=" << scene.meshes2D.size() << "\n";
                     EXPECT(scene.sprites.size() + scene.meshes2D.size() >= 2);
@@ -3103,7 +3264,7 @@ void testDeepSeekLive2DAndComponentPhysics() {
                     const PixelStats gs = gpuOut.computeStats(20);
                     const double ratio = static_cast<double>(gs.opaqueCount) / std::max<size_t>(1, cs.opaqueCount);
                     const double mad = computeMeanAbsDiff(cpuMatch, gpuOut);
-                    std::cout << "[PHYS-PARITY] ds_hd ratio=" << std::fixed << std::setprecision(3)
+                    std::cout << "[PHYS-PARITY] deepseek_legacy_sticker ratio=" << std::fixed << std::setprecision(3)
                               << ratio << " mad=" << std::setprecision(2) << mad << "\n";
                     EXPECT(ratio >= 0.86 && ratio <= 1.12);
                     // GPU renders 4-node curved SpringChain2D sub-layers while CPU fallback uses rigid pivot rotation.
@@ -3752,7 +3913,7 @@ void testHumanoidGpuMesh2DAndFacialRig() {
 
     {
         ThemeRuntimeOptions opts{};
-        opts.variantIndex = 0;
+        opts.variantIndex = kLegacyDeepSeekStickerVariant;
         opts.scale = 1.0f;
         opts.bodyType = BodyType::Chibi;
         opts.pngDecoder = platform::decodePngBytes;
@@ -3909,6 +4070,7 @@ int main() {
     std::cout << "Running AnimatedCursor core_tests on platform=" << platform::platformKey() << "\n";
     testSprings();
     testCanvas2DVector();
+    testSparseSpriteBounds();
     testGestureTracker();
     testSdfRig();
     testChasePhysics();
@@ -3939,6 +4101,7 @@ int main() {
     testHumanoidVolumetric3DTurn();
     testGpuD3D12VolumetricRenderAndBenchmark();
     testGpuD3D12SettingsUiAndSwitching();
+    testDeepSeekStaticFigure();
     testCosplayStationOutfitAndHeadwear();
     testNoHeadTransparentCutoutHoles();
     testScrollWheelSomersaultAndSpin();

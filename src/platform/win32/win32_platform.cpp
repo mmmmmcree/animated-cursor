@@ -576,9 +576,17 @@ struct Win32App {
                 AppendMenuW(cosSub, MF_POPUP, reinterpret_cast<UINT_PTR>(outfitSub), L"换装服装");
             }
 
-            HMENU hwSub = buildPartSubmenu(
-                ctrl.config().cosplayHeadwear, kCmdHeadwearBase, L"无头饰（摘下）", false,
-                [](const WardrobeItemInfo& it) -> const std::string& { return it.headwearName; });
+            HMENU hwSub;
+            if (baseId == "deepseek") {
+                const bool basin = ctrl.config().cosplayHeadwear == "basin";
+                hwSub = CreatePopupMenu();
+                add(hwSub, kCmdHeadwearBase, L"白发带和呆毛（默认）", !basin);
+                add(hwSub, kCmdHeadwearBase + 1, L"干饭（铁盆）", basin);
+            } else {
+                hwSub = buildPartSubmenu(
+                    ctrl.config().cosplayHeadwear, kCmdHeadwearBase, L"无头饰（摘下）", false,
+                    [](const WardrobeItemInfo& it) -> const std::string& { return it.headwearName; });
+            }
             AppendMenuW(cosSub, MF_POPUP, reinterpret_cast<UINT_PTR>(hwSub), L"头饰");
 
             HMENU appSub = buildPartSubmenu(
@@ -674,7 +682,11 @@ struct Win32App {
             forcePresent = true;
         } else if (showCosplayMenu && cmd >= kCmdHeadwearBase && cmd < kCmdHeadwearBase + 2 + std::min<size_t>(catalog.size(), 38u)) {
             const UINT off = cmd - kCmdHeadwearBase;
-            ctrl.setCosplayHeadwear(off == 0 ? std::string{} : (off == 1 ? std::string("none") : catalog[off - 2].id));
+            if (baseId == "deepseek") {
+                ctrl.setCosplayHeadwear(off == 1 ? "basin" : "");
+            } else {
+                ctrl.setCosplayHeadwear(off == 0 ? std::string{} : (off == 1 ? std::string("none") : catalog[off - 2].id));
+            }
             if (gpuDevice) gpuDevice->trimUnusedTextures();
             forcePresent = true;
         } else if (showCosplayMenu && cmd >= kCmdAppendageBase && cmd < kCmdAppendageBase + 2 + std::min<size_t>(catalog.size(), 38u)) {

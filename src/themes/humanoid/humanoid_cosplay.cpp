@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <initializer_list>
 #include <queue>
 
 namespace ac {
@@ -357,7 +358,13 @@ void applyDeepSeekCrownFallback(RgbaImage& headFace,
                     an.faceCenterX, an.faceTopY, sc, sc, isPixel);
     const size_t n = static_cast<size_t>(headFace.width) * headFace.height;
     for (size_t i = 0; i < n; ++i) {
-        compositeOver(combined.pbgra.data() + i * 4, headFace.pbgra.data() + i * 4);
+        // Discard the old rim, including isolated light pixels outside the hair silhouette.
+        const float dy = an.faceTopY - static_cast<float>(i / headFace.width);
+        const float dx = std::abs(static_cast<float>(i % headFace.width) - an.faceCenterX);
+        const float side = smoothstep(0.47f, 0.62f, dx / an.faceW);
+        if (dy <= an.faceW * lerpf(0.40f, 0.13f, side)) {
+            compositeOver(combined.pbgra.data() + i * 4, headFace.pbgra.data() + i * 4);
+        }
     }
     headFace = std::move(combined);
 }
@@ -1151,6 +1158,54 @@ ComponentAnchor computeNearestAnchor(const std::vector<uint8_t>& mask, int w, in
     return {sx / static_cast<float>(k), sy / static_cast<float>(k), true};
 }
 
+// The eight supplied 256px stickers share navy outlines across the tail,
+// sleeves and shoes. Trace the actual overlap in their source coordinates.
+// Other resolutions and custom poses still use the colour classifier.
+static bool traceWhaleTail(const RgbaImage& clean, const std::vector<uint8_t>& opaque,
+                           std::vector<uint8_t>& mask) {
+    const int w = clean.width, h = clean.height;
+    if (h != 256) return false;
+    auto trace = [&](std::initializer_list<Vec2> points) {
+        for (int y = 150; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                if (!opaque[y * w + x]) continue;
+                Vec2 a = *(points.end() - 1);
+                bool inside = false;
+                for (Vec2 b : points) {
+                    if ((a.y > y) != (b.y > y) && x < a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y))
+                        inside = !inside;
+                    a = b;
+                }
+                if (!inside) continue;
+                const auto c = unpackUnpremul(clean.pbgra.data() + (y * w + x) * 4);
+                if (c.g < c.r + 0.12f) mask[y * w + x] = 1;
+            }
+        }
+        return true;
+    };
+    switch (w) {
+    case 213: // idle
+        return trace({{118,213},{129,210},{145,196},{148,201},{155,205},{163,205},{167,201},
+                      {160,198},{156,191},{158,170},{177,184},{213,171},{213,232},{119,232}});
+    case 228: // holding rice
+        return trace({{137,211},{149,205},{156,197},{164,202},{175,204},{185,198},{176,195},
+                      {178,179},{188,174},{228,151},{228,230},{139,230}});
+    case 193: case 191: // extended stride
+        return trace({{0,173},{31,173},{40,157},{49,173},{45,183},{56,186},{68,183},{76,197},
+                      {85,206},{69,213},{0,205}});
+    case 187: case 199: // passing stride
+        return trace({{0,174},{31,174},{40,158},{48,175},{45,186},{56,188},{66,185},{74,199},
+                      {83,208},{66,213},{0,205}});
+    case 234: // airborne
+        return trace({{0,172},{37,177},{54,161},{59,180},{49,192},{60,195},{73,192},{81,209},
+                      {92,218},{76,220},{0,205}});
+    case 202: // asleep
+        return trace({{129,188},{157,193},{183,205},{202,223},{202,256},{128,256},{128,234},
+                      {136,219},{144,204}});
+    default: return false;
+    }
+}
+
 void extractAppendageMasks(const RgbaImage& clean, const std::vector<uint8_t>& opaque,
                            const SpriteAnatomy& an, std::string_view id,
                            std::vector<uint8_t>& outfitMask,
@@ -1167,7 +1222,39 @@ void extractAppendageMasks(const RgbaImage& clean, const std::vector<uint8_t>& o
     const float bodyH = std::max(24.0f, an.bodyH);
     const float faceW = std::max(16.0f, an.faceW);
 
-    if (id == "deepseek") {
+    if (id == "deepseek" && traceWhaleTail(clean, opaque, tailMask)) {
+        keepLargestComponent(tailMask, w, h, 80);
+        // White border trapped between the fluke and hair is no longer enclosed when hidden.
+        std::queue<int> fringe;
+        for (int i = 0; i < w * h; ++i) if (tailMask[i]) fringe.push(i);
+        while (!fringe.empty()) {
+            const int i = fringe.front();
+            fringe.pop();
+            for (const int j : {i - w, i + w, i - 1, i + 1}) {
+                if (j < 0 || j >= w * h || std::abs(j % w - i % w) > 1 || !opaque[j] || tailMask[j]) continue;
+                if (!isTightHaloPixel(unpackUnpremul(clean.pbgra.data() + j * 4))) continue;
+                tailMask[j] = 1;
+                fringe.push(j);
+            }
+        }
+        // Keep isolated slivers of the sticker outline with the fluke.
+        std::vector<uint8_t> body = opaque;
+        for (size_t i = 0; i < n; ++i) if (tailMask[i]) body[i] = 0;
+        keepLargestComponent(body, w, h, 80);
+        for (int i = 150 * w; i < w * h; ++i) {
+            if (opaque[i] && !body[i]) tailMask[i] = 1;
+        }
+        // Keep the far shoe and hem attached to the body during hair motion.
+        for (int y = static_cast<int>(an.neckY + an.faceW * 0.74f); y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const int i = y * w + x;
+                if (backHairMask[i] && !tailMask[i]) {
+                    backHairMask[i] = 0;
+                    outfitMask[i] = 1;
+                }
+            }
+        }
+    } else if (id == "deepseek") {
         // Grow from outer dark-navy whale tail & pale blue belly; select the component extending farthest
         // downward/outward so shoulder hair curls never steal the tail mask.
         std::queue<int> q;
@@ -1435,7 +1522,7 @@ void extractAppendageMasks(const RgbaImage& clean, const std::vector<uint8_t>& o
 
 const std::vector<WardrobeItemInfo>& cosplayCatalog() {
     static const std::vector<WardrobeItemInfo> kCatalog = {
-        {"deepseek", "DeepSeek · 小肥鱼", "鲸鱼女仆装", "鲸鱼大铁盆", "鲸鱼大尾巴", true, "agents/deepseek"}
+        {"deepseek", "DeepSeek · 大肥鱼", "鲸鱼女仆装", "白发带和呆毛", "鲸鱼大尾巴", true, "agents/deepseek"}
     };
     return kCatalog;
 }
@@ -1449,6 +1536,7 @@ const WardrobeItemInfo* findWardrobeItem(std::string_view id) {
 
 std::string normalizeCosplayId(std::string_view baseId, std::string_view requestedId, bool allowNone) {
     if (requestedId.empty() || requestedId == baseId) return {};
+    if (allowNone && baseId == "deepseek" && requestedId == "basin") return "basin";
     if (allowNone && requestedId == "none") return "none";
     if (findWardrobeItem(requestedId)) return std::string(requestedId);
     return {};
@@ -1863,8 +1951,9 @@ SplitCharacterLayers splitCharacterSpriteImpl(const RgbaImage& raw, std::string_
     if (!keepHeadwearInHead) {
         if (characterId == "deepseek" && crownFallback && crownFallback->valid()) {
             applyDeepSeekCrownFallback(res.headFace, an, *crownFallback, isPixel);
+        } else {
+            inpaintRemovedHeadwear(res.headFace, hwMask, an, characterId);
         }
-        inpaintRemovedHeadwear(res.headFace, hwMask, an, characterId);
     }
 
     return res;

@@ -57,6 +57,7 @@ struct HumanoidVariantDef {
     bool isSdf3D = false;
     bool isModel3D = false;
     std::string model3dRelPath;
+    bool isStatic = false;  // Fixed model render, separate from pose and accessory layers.
 };
 
 struct HumanoidSpec {
@@ -160,14 +161,17 @@ struct HumanoidPoseClip {
 
 struct HumanoidStylePack {
     bool isPixel = false;
+    SpriteMipChain portrait;
     std::array<HumanoidPoseClip, static_cast<size_t>(HumanoidPose::Count)> poses{};
     bool anyLoaded() const {
+        if (portrait.valid()) return true;
         for (const auto& p : poses) {
             if (p.valid()) return true;
         }
         return false;
     }
     void clear() {
+        portrait.levels.clear();
         for (auto& p : poses) p.clear();
         isPixel = false;
     }
