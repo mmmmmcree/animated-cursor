@@ -6,7 +6,7 @@
 
 - **多角色桌面伴随主题（8 大内置角色）**：
   - **阿尼亚 · 萌系贴纸 (`anya`，默认)**：Q 版高清贴纸、日系像素风与可选本地 `.ani` 风格（4 帧交替腿奔跑、哇库哇库星眼、`WAKU!` 气泡、「呵」得意笑、捧花生、吓呆、石化、打盹）。
-  - **DeepSeek · 大肥鱼 (`deepseek`)** 默认使用 Blender 模型的静态正面渲染图。可在白发带和干饭铁盆间切换，也可单独隐藏鲸尾。选择「经典萌系贴纸 · 小肥鱼」可切回原有动态款。
+  - **DeepSeek · 大肥鱼 (`deepseek`)** 默认使用带骨骼和眨眼表情的 3D 模型，跟随鼠标跑跳，点击时挥手。白发带和干饭铁盆可以随时切换，鲸尾也可以单独隐藏。外观变体依次为「3D 动态」(`0`)、「经典萌系贴纸」(`1`) 和「3D 静态」(`2`)。
   - **自定义 3D 模型**。将 `.glb` / `.vrm` 文件放入 `themes/` 或 `themes/models/` 目录，可用模型自带的动作片段、表情和分材质 Toon 着色。参见[模型示例与导出约定](#导入-3d-动画主题)。
   - **Claude · 琥珀大小姐 (`claude`)**：焦糖橙蓬松卷发、雏菊黑丝带发饰、米白束腰维多利亚裙。
   - **Gemini · 星芒猫娘 (`gemini`)**：蓝紫粉渐变波浪发、双丸子头、四角星水晶发卡、左粉右金异瞳。
@@ -156,11 +156,19 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tools/cr
 
 [MIT License](LICENSE)。
 - `themes/anya/theme.ini` 所引用的外部光标素材版权归原作者 **Moos鼬眠** 所有，请勿商用或二次分发素材本身。
-- [大肥鱼源模型](resources/models/dafeiyu/dafeiyu-crown.blend)及[四款透明渲染图](themes/agents/deepseek/figure)改编自 [PekolandBBQ 的大肥鱼 Q 版模型 v1.0.2](https://github.com/PekolandBBQ/Deepseek-Dafeiyu-Chibi-3D-Model/releases/tag/v1.0.2)，沿用 **CC BY-NC-SA 4.0**。仅限非商业用途，须保留署名并以相同许可共享演绎作品。请参阅[完整署名及改动说明](themes/agents/deepseek/figure/CREDITS.txt)。
+- [大肥鱼源模型](resources/models/dafeiyu/dafeiyu-crown.blend)、[动态模型](themes/agents/deepseek/figure/dafeiyu.glb)及[四款透明渲染图](themes/agents/deepseek/figure)改编自 [PekolandBBQ 的大肥鱼 Q 版模型 v1.0.2](https://github.com/PekolandBBQ/Deepseek-Dafeiyu-Chibi-3D-Model/releases/tag/v1.0.2)，沿用 **CC BY-NC-SA 4.0**。仅限非商业用途，须保留署名并以相同许可共享演绎作品。请参阅[完整署名及改动说明](themes/agents/deepseek/figure/CREDITS.txt)。
 
-### 重新渲染大肥鱼
+### 重新制作大肥鱼动画和静态图
 
-在项目根目录使用 Blender 4.5 LTS 执行下列命令。应用只加载选中的透明图，无需安装 Blender。切换配件或改变尺寸时会重新绘制，移动指针时复用已缓存的图像。
+运行应用无需安装 Blender。要从仓库里的源模型重新生成动画，请在项目根目录用 Blender 4.5 LTS 执行以下命令。
+
+```sh
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tools/rig_dafeiyu.py
+```
+
+脚本会生成 `themes/agents/deepseek/figure/dafeiyu.glb` 和可编辑的 `build-review/rig3d/dafeiyu-rigged.blend`，保留源文件。骨骼与 16 段动作在 `tools/dafeiyu_motion.py` 中定义，眼睑形态键和眨眼节奏在 `tools/dafeiyu_blink.py` 中定义。动画以 24 fps 制作，运行时插值播放。模型内部用材质名前缀 `Ribbon|`、`Basin|` 和 `Tail|` 标识可切换的部件，其余网格共用。
+
+静态版与模型加载失败时的备用图可以单独重新渲染。
 
 ```sh
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tools/render_dafeiyu.py

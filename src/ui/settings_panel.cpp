@@ -16,11 +16,8 @@ constexpr ImTextureID kPreviewTexId = SettingsPanel::previewTextureId();
 constexpr float kBaseFontSize = 16.5f;
 constexpr float kBasePreviewPx = 208.0f;
 
-bool isStaticPreview(const AppController& ctrl) {
-    const auto& variants = ctrl.activeMeta().variants;
-    if (variants.empty()) return false;
-    const int index = std::clamp(ctrl.config().variantIndex, 0, static_cast<int>(variants.size()) - 1);
-    return variants[index].isStatic;
+bool isAnimatedFigure(const AppController& ctrl) {
+    return ctrl.activeMeta().supportsCosplay && ctrl.activeVariant().isModel3D;
 }
 
 std::string findCjkFontPath() {
@@ -308,7 +305,8 @@ void SettingsPanel::updatePreview(AppController& ctrl, double dt) {
         previewCanvas_.clear();
         return;
     }
-    const bool staticPreview = isStaticPreview(ctrl);
+    const bool staticPreview = ctrl.activeVariant().isStatic;
+    const bool animatedFigure = isAnimatedFigure(ctrl);
     if (staticPreview) {
         pendingAction_ = -1;
         if (!previewDirty_) return;
@@ -335,7 +333,7 @@ void SettingsPanel::updatePreview(AppController& ctrl, double dt) {
     previewTime_ += stepDt;
     InputSnapshot snap{};
     snap.cursorPos = {ps * 0.50f, ps * 0.56f};
-    if (!staticPreview) {
+    if (!staticPreview && !animatedFigure) {
         snap.cursorPos.x += std::sin(static_cast<float>(previewTime_ * 1.4)) * 22.0f * sc;
         snap.cursorPos.y = ps * 0.558f + std::cos(static_cast<float>(previewTime_ * 1.1)) * 8.0f * sc;
         snap.clickCombo = 2;
@@ -344,7 +342,13 @@ void SettingsPanel::updatePreview(AppController& ctrl, double dt) {
     snap.dpiScale = uiScale_;
     snap.time = previewTime_;
 
-    if (pendingAction_ == 0 && previewTime_ < pendingActionEnd_) {
+    if (animatedFigure && pendingAction_ >= 0 && pendingAction_ != 2) {
+        // Each click starts a clip. A second click would restart it on the next frame.
+        snap.leftClicked = pendingAction_ == 0;
+        snap.rightClicked = pendingAction_ == 1;
+        snap.shakeTriggered = pendingAction_ == 3;
+        pendingAction_ = -1;
+    } else if (pendingAction_ == 0 && previewTime_ < pendingActionEnd_) {
         snap.leftClicked = (pendingActionEnd_ - previewTime_ > 0.70);
     } else if (pendingAction_ == 1 && previewTime_ < pendingActionEnd_) {
         snap.rightClicked = (pendingActionEnd_ - previewTime_ > 1.05);
@@ -359,7 +363,7 @@ void SettingsPanel::updatePreview(AppController& ctrl, double dt) {
     previewTheme_->update(snap, stepDt);
     auto creq = previewTheme_->characterLayerRequest();
     if (creq.visible && creq.width > 0 && creq.height > 0) {
-        const float renderDpi = staticPreview ? 2.0f * sc : 1.0f;
+        const float renderDpi = staticPreview ? 2.0f * sc : animatedFigure ? 1.35f * sc : 1.0f;
         const int width = static_cast<int>(std::ceil(creq.width * renderDpi));
         const int height = static_cast<int>(std::ceil(creq.height * renderDpi));
         if (previewTmpChar_.width() != width || previewTmpChar_.height() != height) {
@@ -380,11 +384,14 @@ void SettingsPanel::updatePreview(AppController& ctrl, double dt) {
                                      RectF{dx, dy, dx + width * fit, dy + height * fit});
             return;
         }
-        float fit = std::min(sc, (ps - 8.0f * sc) / static_cast<float>(std::max(creq.width, creq.height)));
-        float dw = creq.width * fit;
-        float dh = creq.height * fit;
-        float dx = (ps - dw) * 0.5f;
-        float dy = (ps - dh) * 0.5f + 4.0f * sc;
+        // Crop the model's transparent jump clearance around a fixed floor.
+        // Fitting each animated frame to its alpha bounds would cancel its motion.
+        const float fit = animatedFigure ? renderDpi :
+            std::min(sc, (ps - 8.0f * sc) / static_cast<float>(std::max(creq.width, creq.height)));
+        const float dw = creq.width * fit;
+        const float dh = creq.height * fit;
+        const float dx = (ps - dw) * 0.5f;
+        const float dy = animatedFigure ? ps * 0.84f - dh * 0.87f : (ps - dh) * 0.5f + 4.0f * sc;
         previewCanvas_.drawPbgra(previewTmpChar_.data(), previewTmpChar_.width(), previewTmpChar_.height(),
                                  RectF{dx, dy, dx + dw, dy + dh}, 1.0f, false);
     }
@@ -447,17 +454,18 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
     ImGui::Spacing();
     ImGui::Image(ImTextureRef(kPreviewTexId), ImVec2(pv, pv));
     ImGui::Spacing();
-    if (isStaticPreview(ctrl)) {
+    if (ctrl.activeVariant().isStatic) {
         ImGui::TextDisabled("静态预览");
         ImGui::TextWrapped("角色保持固定姿势。可在右侧更换头饰或隐藏尾巴。");
     } else {
+        const bool animatedFigure = isAnimatedFigure(ctrl);
         ImGui::TextDisabled("动作预览触发");
-        if (ImGui::Button("开心 / 攻击", ImVec2(halfBtnW, 0))) { pendingAction_ = 0; pendingActionEnd_ = previewTime_ + 0.78; previewDirty_ = true; }
+        if (ImGui::Button(animatedFigure ? "挥手" : "开心 / 攻击", ImVec2(halfBtnW, 0))) { pendingAction_ = 0; pendingActionEnd_ = previewTime_ + 0.78; previewDirty_ = true; }
         ImGui::SameLine();
-        if (ImGui::Button("得意 / 跳舞", ImVec2(halfBtnW, 0))) { pendingAction_ = 1; pendingActionEnd_ = previewTime_ + 1.15; previewDirty_ = true; }
+        if (ImGui::Button(animatedFigure ? "跳舞" : "得意 / 跳舞", ImVec2(halfBtnW, 0))) { pendingAction_ = 1; pendingActionEnd_ = previewTime_ + 1.15; previewDirty_ = true; }
         if (ImGui::Button("拖动道具", ImVec2(halfBtnW, 0))) { pendingAction_ = 2; pendingActionEnd_ = previewTime_ + 1.40; previewDirty_ = true; }
         ImGui::SameLine();
-        if (ImGui::Button("晕眩 / 震惊", ImVec2(halfBtnW, 0))) { pendingAction_ = 3; pendingActionEnd_ = previewTime_ + 1.25; previewDirty_ = true; }
+        if (ImGui::Button(animatedFigure ? "转圈跌倒" : "晕眩 / 震惊", ImVec2(halfBtnW, 0))) { pendingAction_ = 3; pendingActionEnd_ = previewTime_ + 1.25; previewDirty_ = true; }
     }
 
     ImGui::Spacing();
@@ -524,8 +532,8 @@ SettingsActionFlags SettingsPanel::buildFrame(AppController& ctrl, double dt, Im
         ImGui::TextWrapped("%s", ctrl.activeMeta().description.c_str());
     }
 
-    const bool fixedFigure = isStaticPreview(ctrl);
-    if (ctrl.activeMeta().supportsCosplay && !fixedFigure) {
+    const bool fixedFigure = ctrl.activeVariant().isStatic;
+    if (ctrl.activeMeta().supportsCosplay && !fixedFigure && !ctrl.activeVariant().isModel3D) {
         int bt = static_cast<int>(ctrl.config().bodyType);
         ImGui::TextDisabled("体型比例");
         ImGui::SameLine();

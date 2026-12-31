@@ -243,13 +243,18 @@ float3 shadeToon(float3 base, float3 n, int role, float metallic, float2 uv,
     }
     if (role == Metal || (role == Generic && metallic > 0.35)) {
         // Analytic studio reflection from the camera-space reflection vector.
+        const float rx = 2.0 * ndv * dot(n, cross(cameraUp, view));
         const float ry = 2.0 * ndv * dot(n, cameraUp);
         const float sky = smoothstep(-0.19, 0.04, ry);
-        const float stripLight = 1.0 - smoothstep(0.04, 0.26, abs(ry - 0.26));
+        // Two softboxes preserve curvature on near-vertical polished surfaces.
+        const float panels = (1.0 - smoothstep(0.03, 0.32, abs(abs(rx) - 0.46)))
+                           * smoothstep(0.48, 0.82, ndv);
+        const float stripLight = smoothstep(0.60, 0.94, ry);
         const float broad = smoothstep(0.50, 0.91, ndh);
         const float strength = max(0.62, metallic);
         const float3 reflected = base * (0.51 + 0.34 * sky + 0.09 * broad)
-                             + white * (0.32 * stripLight + 0.14 * broad) + rim * (0.32 * edge * edge);
+                             + white * (0.38 * panels + 0.30 * stripLight + 0.08 * broad)
+                             + rim * (0.32 * edge * edge);
         return lerp(base, reflected, strength);
     }
     const float cel = smoothstep(-0.08, 0.08, ndl);

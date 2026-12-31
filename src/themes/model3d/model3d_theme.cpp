@@ -198,13 +198,17 @@ struct ToonLighting {
         }
         if (role == Metal || (role == Generic && metallic > 0.35f)) {
             // Analytic studio reflection from the camera-space reflection vector.
+            const float rx = 2.0f * ndv * dot3(n, cross3(cameraUp, view));
             const float ry = 2.0f * ndv * dot3(n, cameraUp);
             const float sky = smoothstep(-0.19f, 0.04f, ry);
-            const float strip = 1.0f - smoothstep(0.04f, 0.26f, std::abs(ry - 0.26f));
+            const float panels = (1.0f - smoothstep(0.03f, 0.32f, std::abs(std::abs(rx) - 0.46f)))
+                               * smoothstep(0.48f, 0.82f, ndv);
+            const float strip = smoothstep(0.60f, 0.94f, ry);
             const float broad = smoothstep(0.50f, 0.91f, ndh);
             const float strength = std::max(0.62f, metallic);
             const Vec3 reflected = base * (0.51f + 0.34f * sky + 0.09f * broad)
-                                 + white * (0.32f * strip + 0.14f * broad) + rim * (0.32f * edge * edge);
+                                 + white * (0.38f * panels + 0.30f * strip + 0.08f * broad)
+                                 + rim * (0.32f * edge * edge);
             return lerp3(base, reflected, strength);
         }
         const float cel = smoothstep(-0.08f, 0.08f, ndl);
@@ -322,7 +326,8 @@ Model3DTheme::Model3DTheme(std::filesystem::path modelPath,
       id_(id.empty() ? sanitizeThemeId(modelPath_) : std::move(id)),
       displayName_(displayName.empty() ? modelPath_.stem().string() : std::move(displayName)),
       accentColor_(accentColor),
-      managedByParent_(managedByParent) {}
+      managedByParent_(managedByParent),
+      dafeiyu_(managedByParent && id_ == "deepseek_3d") {}
 
 bool Model3DTheme::probeModelFile(const std::filesystem::path& path, ThemeMetadata& outMeta) {
     std::error_code ec;
@@ -333,7 +338,7 @@ bool Model3DTheme::probeModelFile(const std::filesystem::path& path, ThemeMetada
     outMeta.id = sanitizeThemeId(path);
     outMeta.displayName = "3D · " + path.stem().string();
     outMeta.description = "GLB / VRM 模型，支持内置动作、表情和分材质卡通渲染。";
-    outMeta.variants = {ThemeVariantInfo{"3D 卡通模型"}};
+    outMeta.variants = {ThemeVariantInfo{"3D 卡通模型", false, true}};
     outMeta.accentColor = ColorF::fromHex(0x6CD4FF);
     return true;
 }
@@ -345,7 +350,7 @@ ThemeMetadata Model3DTheme::metadata() const {
     m.description = loaded_ && !model_.animations.empty()
         ? "已加载 " + std::to_string(model_.animations.size()) + " 个动画片段。根据指针状态切换动作。"
         : "3D 骨骼模型，使用程序生成的动作和分材质卡通渲染。";
-    m.variants = {ThemeVariantInfo{"3D 卡通模型"}};
+    m.variants = {ThemeVariantInfo{"3D 卡通模型", false, true}};
     m.accentColor = accentColor_;
     return m;
 }
@@ -432,6 +437,8 @@ bool Model3DTheme::initialize(const ThemeRuntimeOptions& opts) {
     chaseSpeed_ = clampf(opts.chaseSpeed, 0.40f, 2.50f);
     followMode_ = opts.followMode;
     offset_ = opts.offset;
+    setCosplay(opts.cosplayOutfit, opts.cosplayHeadwear, opts.cosplayAppendage);
+    if (dafeiyu_) yaw_ = 0.0f;
     loadModelNow(pngDecoder_);
     currentPose_ = evalPose(Model3DState::Idle, 0.0f, yaw_, 0.0f, 0.5f, -1.0f, -1.0f, -1.0f);
     return true;
@@ -439,6 +446,13 @@ bool Model3DTheme::initialize(const ThemeRuntimeOptions& opts) {
 
 void Model3DTheme::setScale(float scale) {
     scale_ = clampf(scale, 0.25f, 4.5f);
+}
+
+void Model3DTheme::setCosplay(const std::string&, const std::string& headwearId,
+                              const std::string& appendageId) {
+    if (!dafeiyu_) return;
+    basin_ = headwearId == "basin";
+    showTail_ = appendageId != "none";
 }
 
 void Model3DTheme::onMonitorChanged(const RectI& area, float dpiScale, Vec2 cursorPos) {
@@ -457,7 +471,7 @@ void Model3DTheme::onMonitorChanged(const RectI& area, float dpiScale, Vec2 curs
     chase_.reset(cursorPos, area, scale_, dpiScale_, offset_);
     chaseOut_ = chase_.lastOutput();
     charWorldPos_ = chaseOut_.position;
-    yaw_ = chaseOut_.facingYaw3D;
+    yaw_ = dafeiyu_ ? 0.0f : chaseOut_.facingYaw3D;
     yawVel_ = 0.0f;
     poseHistInit_ = false;
     blend_ = {};
@@ -1117,7 +1131,7 @@ void Model3DTheme::populateGpuScene(gpu::GpuFrameScene& outScene, const AnimPose
         0.10f, 0.10f, 0.18f, 0.22f * pose.shadowAlpha * umbraFade
     });
 
-    // Build RH elevated 22-degree orthographic viewProj matrix (matches Cat/Toothless!).
+    // A shallow view keeps the figure's eyes visible below both headpieces.
     const float charHeightDip = 104.0f * scale;
     const float pxPerUnit = charHeightDip * dpiScale;
     const float sx = (2.0f * pxPerUnit) / static_cast<float>(wPx);
@@ -1126,11 +1140,13 @@ void Model3DTheme::populateGpuScene(gpu::GpuFrameScene& outScene, const AnimPose
     const float tx = (pivotDip.x * dpiScale / static_cast<float>(wPx)) * 2.0f - 1.0f;
     const float ty = 1.0f - (pivotDip.y * dpiScale / static_cast<float>(hPx)) * 2.0f;
 
-    // Camera basis: right=(1,0,0), up=(0,cos22,-sin22), camZ=(0,sin22,cos22).
+    constexpr float figureElevation = 7.0f * (kPi / 180.0f);
+    const float ce = dafeiyu_ ? std::cos(figureElevation) : kRigCE;
+    const float se = dafeiyu_ ? std::sin(figureElevation) : kRigSE;
     Mat4 view{
         1.0f,  0.0f,    0.0f,    0.0f,
-        0.0f,  kRigCE,  kRigSE,  0.0f,
-        0.0f, -kRigSE,  kRigCE,  0.0f,
+        0.0f,  ce,      se,      0.0f,
+        0.0f, -se,      ce,      0.0f,
         0.0f,  0.0f,    0.0f,    1.0f
     };
     Mat4 proj{
@@ -1162,7 +1178,8 @@ void Model3DTheme::populateGpuScene(gpu::GpuFrameScene& outScene, const AnimPose
     cmd.rimColor[1] = lerpf(1.0f, accentColor_.g, 0.35f);
     cmd.rimColor[2] = lerpf(1.0f, accentColor_.b, 0.35f);
     cmd.globalAlpha = 1.0f;
-    cmd.outlineScale = 1.0f;
+    // Fine hair and lace overlap in this sculpt. Keep the hull inside those gaps.
+    cmd.outlineScale = dafeiyu_ ? 0.48f : 1.0f;
     const bool sampled = clip.index >= 0 &&
         sampleGlbAnimation(model_, static_cast<size_t>(clip.index), clip.seconds, clip.loop,
                            cmd.boneMatrices, cmd.boneCount, &morphWeights_, outgoing);
@@ -1182,9 +1199,12 @@ void Model3DTheme::populateGpuScene(gpu::GpuFrameScene& outScene, const AnimPose
         outSm.vertCount = static_cast<uint32_t>(sm.vertices.size());
         outSm.indices = sm.indices.data();
         outSm.indexCount = static_cast<uint32_t>(sm.indices.size());
-        applyMorphTargets(sm, sampled ? morphWeights_ : model_.defaultWeights, outSm);
         if (sm.materialIndex >= 0 && static_cast<size_t>(sm.materialIndex) < model_.materials.size()) {
             const GlbMaterial& mat = model_.materials[static_cast<size_t>(sm.materialIndex)];
+            // Only the bundled figure reserves these prefixes. Keep a single
+            // skeleton and animation clock when switching visible primitives.
+            if (dafeiyu_ && (mat.name.starts_with(basin_ ? "Ribbon|" : "Basin|") ||
+                             (!showTail_ && mat.name.starts_with("Tail|")))) continue;
             std::memcpy(outSm.baseColor, mat.baseColor, sizeof(outSm.baseColor));
             outSm.metallicHint = mat.metallicHint;
             outSm.toonMaterial = materialRoles_[static_cast<size_t>(sm.materialIndex)];
@@ -1219,6 +1239,7 @@ void Model3DTheme::populateGpuScene(gpu::GpuFrameScene& outScene, const AnimPose
                 outSm.faceSdfMirrorU = mirrorU;
             }
         }
+        applyMorphTargets(sm, sampled ? morphWeights_ : model_.defaultWeights, outSm);
         cmd.submeshes.push_back(std::move(outSm));
     }
     outScene.meshes3D.push_back(std::move(cmd));
@@ -1297,10 +1318,16 @@ double Model3DTheme::recommendedHz(int maxFps) const {
     return std::min(maxFps, 45);
 }
 
+int Model3DTheme::layerSideDip() const {
+    // Leave room for the headpiece at the apex of a 0.65-unit pounce.
+    const int side = dafeiyu_ ? 212 : 196;
+    return std::clamp(static_cast<int>(std::ceil(side * scale_)), 128, 960);
+}
+
 LayerRequest Model3DTheme::characterLayerRequest() const {
     LayerRequest req{};
     req.visible = initializedPos_;
-    int side = std::clamp(static_cast<int>(std::ceil(196.0f * scale_)), 128, 896);
+    const int side = layerSideDip();
     req.width = side;
     req.height = side;
     req.screenX = static_cast<int>(std::floor(charWorldPos_.x - side * 0.50f * dpiScale_));
@@ -1311,7 +1338,7 @@ LayerRequest Model3DTheme::characterLayerRequest() const {
 }
 
 void Model3DTheme::renderCharacter(Canvas2D& canvas, float dpiScale) {
-    int side = std::clamp(static_cast<int>(std::ceil(196.0f * scale_)), 128, 896);
+    const int side = layerSideDip();
     const AnimPose3D& pose = poseHistInit_ ? currentPose_ : evalPose(state_, animTime_, yaw_, 0.0f, 0.5f, -1.0f, -1.0f, -1.0f);
     renderCpuFallback(canvas, pose, {side * 0.50f, side * 0.87f}, scale_, dpiScale);
 }
@@ -1319,7 +1346,7 @@ void Model3DTheme::renderCharacter(Canvas2D& canvas, float dpiScale) {
 bool Model3DTheme::buildGpuScene(gpu::GpuFrameScene& outScene, float dpiScale) {
     outScene.clear();
     if (!loaded_ || !initializedPos_) return false;
-    int side = std::clamp(static_cast<int>(std::ceil(196.0f * scale_)), 128, 896);
+    const int side = layerSideDip();
     const AnimPose3D& pose = poseHistInit_ ? currentPose_ : evalPose(state_, animTime_, yaw_, 0.0f, 0.5f, -1.0f, -1.0f, -1.0f);
     populateGpuScene(outScene, pose, side, side, {side * 0.50f, side * 0.87f}, scale_, dpiScale,
                      clip_, outgoing_.weight > 0 ? &outgoing_ : nullptr);

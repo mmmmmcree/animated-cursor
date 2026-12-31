@@ -13,12 +13,18 @@ HumanoidSpec makeDeepSeekSpec() {
     s.sparkleColor = ColorF::fromHex(0x6CD4FF);
     s.propKind = HumanoidPropKind::DeepSeekBowl;
     s.chaseProfile = ChaseProfile::chibiAgent();
-    HumanoidVariantDef figure{"大肥鱼 · 3D 静态", "figure"};
-    figure.baseHeightDip = 100.0f;
-    figure.isStatic = true;
+    s.chaseProfile.restYaw3D = 0.0f;
+    HumanoidVariantDef animated{"大肥鱼 · 3D 动态", "figure"};
+    animated.baseHeightDip = 100.0f;
+    animated.isModel3D = true;
+    animated.model3dRelPath = "figure/dafeiyu.glb";
+    HumanoidVariantDef portrait{"大肥鱼 · 3D 静态", "figure"};
+    portrait.baseHeightDip = animated.baseHeightDip;
+    portrait.isStatic = true;
     s.variants = {
-        figure,
-        HumanoidVariantDef{"经典萌系贴纸 · 小肥鱼", "hd", false, false, 0, 92.0f}
+        animated,
+        HumanoidVariantDef{"经典萌系贴纸 · 小肥鱼", "hd", false, false, 0, 92.0f},
+        portrait
     };
     return s;
 }

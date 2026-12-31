@@ -43,6 +43,7 @@ namespace {
 
 int g_failures = 0;
 constexpr int kLegacyDeepSeekStickerVariant = 1;
+constexpr int kStaticDeepSeekVariant = 2;
 
 void drawCandidateBadgeLocal(Canvas2D& canvas, Vec2 topLeft, char tag, ColorF accent) {
     (void)tag;
@@ -1171,8 +1172,10 @@ void testThemesAndRender() {
     if (const auto* e = reg.findById("toothless")) EXPECT(e->meta.variants.size() == 2);
     if (const auto* e = reg.findById("cat")) EXPECT(e->meta.variants.size() == 2);
     if (const auto* e = reg.findById("deepseek")) {
-        EXPECT(e->meta.variants.size() == 2);
-        EXPECT(!e->meta.variants.empty() && e->meta.variants[0].isStatic);
+        const auto& variants = e->meta.variants;
+        EXPECT(variants.size() == 3);
+        EXPECT(!variants.empty() && variants[0].isModel3D && !variants[0].isStatic);
+        EXPECT(variants.size() > kStaticDeepSeekVariant && variants[kStaticDeepSeekVariant].isStatic);
     }
 
     // Test both default cursor-chase (0,0) AND custom lower-right offset (92,98).
@@ -2461,15 +2464,100 @@ void testGpuD3D12SettingsUiAndSwitching() {
 #endif
 }
 
+void testDeepSeekAnimatedFigure() {
+    AgentTheme fish(AgentKind::DeepSeek);
+    ThemeRuntimeOptions opts{};
+    opts.pngDecoder = platform::decodePngBytes;
+    EXPECT(fish.initialize(opts));
+    InputSnapshot in{};
+    in.cursorPos = {410, 300};
+    fish.onMonitorChanged(in.monitorRect, 1, in.cursorPos);
+    auto step = [&] {
+        in.time += 1.0 / 60.0;
+        fish.update(in, 1.0 / 60.0);
+    };
+    step();
+    const auto req = fish.characterLayerRequest();
+    EXPECT(req.visible && req.pixelsDirty);
+    gpu::GpuFrameScene scene;
+    EXPECT(fish.buildGpuScene(scene, 1) && scene.meshes3D.size() == 1);
+    if (scene.meshes3D.empty()) return;
+    const auto pose = scene.meshes3D.front().boneMatrices;
+    EXPECT(scene.meshes3D.front().boneCount == 18);
+    uint64_t hashes[4]{};
+    unsigned tri[4]{};
+    Canvas2D sheet(req.width * 4, req.height);
+    fillBackdrop(sheet, ColorF::fromHex(0x253657));
+    for (int i = 0; i < 4; ++i) {
+        // Compare the exact same animation sample, changing only the visible groups.
+        fish.setCosplay("", i % 2 ? "basin" : "", i >= 2 ? "none" : "");
+        EXPECT(fish.buildGpuScene(scene, 1) && scene.meshes3D.size() == 1);
+        if (scene.meshes3D.empty()) return;
+        const auto& mesh = scene.meshes3D.front();
+        EXPECT(mesh.boneMatrices == pose);
+        bool hair = false, face = false, steel = false;
+        for (const auto& part : mesh.submeshes) {
+            tri[i] += part.indexCount / 3;
+            hair |= part.toonMaterial == gpu::ToonMaterial::Hair;
+            face |= part.toonMaterial == gpu::ToonMaterial::Skin && part.texW > 0;
+            steel |= part.toonMaterial == gpu::ToonMaterial::Metal && part.baseColor[2] > part.baseColor[0] * 0.9f;
+        }
+        EXPECT(hair && face && steel == bool(i % 2));
+        Canvas2D canvas(req.width, req.height);
+        fish.renderCharacter(canvas, 1);
+        const auto bounds = canvas.computeStats(100);
+        EXPECT(bounds.opaqueCount > 2500 && bounds.minX > 0 && bounds.minY > 0);
+        EXPECT(bounds.maxX < canvas.width() - 1 && bounds.maxY < canvas.height() - 1);
+        hashes[i] = canvas.pixelHash();
+        for (int j = 0; j < i; ++j) EXPECT(hashes[i] != hashes[j]);
+        const float x = float(i * req.width);
+        sheet.drawPbgra(canvas.data(), req.width, req.height, {x, 0, x + req.width, float(req.height)});
+    }
+    EXPECT(tri[0] > tri[2] && tri[1] > tri[3] && tri[0] - tri[2] == tri[1] - tri[3]);
+    EXPECT(sheet.savePng("sheet_deepseek_animated.png"));
+    for (int i = 0; i < 75; ++i) step();
+    EXPECT(fish.buildGpuScene(scene, 1));
+    if (scene.meshes3D.empty()) return;
+    const auto& idle = scene.meshes3D.front();
+    EXPECT(idle.boneMatrices != pose);
+    EXPECT(std::any_of(idle.submeshes.begin(), idle.submeshes.end(),
+                       [](const auto& part) { return part.morphedVertices != nullptr; }));
+    fish.setVariant(kStaticDeepSeekVariant);
+    step();
+    EXPECT(!fish.buildGpuScene(scene, 1));
+    fish.setVariant(0);
+    step();
+    EXPECT(fish.buildGpuScene(scene, 1));
+
+    // Switch from sticker to an unavailable model without touching installed files.
+    ControllerOptions fallback{};
+    fallback.variantOverride = kLegacyDeepSeekStickerVariant;
+    fallback.pngDecoder = platform::decodePngBytes;
+    fallback.registerThemesFn = [](ThemeRegistry& reg) {
+        auto spec = makeDeepSeekSpec();
+        spec.variants[0].model3dRelPath = "figure/missing.glb";
+        reg.registerBuiltin(HumanoidTheme(spec).metadata(), [spec] { return std::make_unique<HumanoidTheme>(spec); });
+    };
+    AppController ctrl;
+    EXPECT(ctrl.init(fallback));
+    ctrl.setVariant(0);
+    EXPECT(ctrl.activeMeta().variants[0].isStatic && !ctrl.activeMeta().variants[0].isModel3D);
+    EXPECT(ctrl.stepFrame(in, 1.0 / 60.0, true).charReq.visible);
+    EXPECT(ctrl.charCanvas().computeStats(100).opaqueCount > 3000);
+    std::cout << "[PASS] testDeepSeekAnimatedFigure\n";
+}
+
+
 void testDeepSeekStaticFigure() {
     ControllerOptions options{};
     options.themeOverride = "deepseek";
+    options.variantOverride = kStaticDeepSeekVariant;
     options.sizeOverride = 1.0f;
     options.pngDecoder = platform::decodePngBytes;
     options.registerThemesFn = registerAllThemes;
     AppController ctrl;
     EXPECT(ctrl.init(options));
-    EXPECT(ctrl.config().variantIndex == 0);
+    EXPECT(ctrl.config().variantIndex == kStaticDeepSeekVariant);
     InputSnapshot in{};
     in.cursorPos = {410, 300};
     constexpr double dt = 1.0 / 120.0;
@@ -2529,7 +2617,7 @@ void testDeepSeekStaticFigure() {
     EXPECT(edge.screenY + ctrl.charCanvas().height() <= in.monitorRect.bottom);
     ctrl.setVariant(kLegacyDeepSeekStickerVariant);
     EXPECT(frame().charReq.visible);
-    ctrl.setVariant(0);
+    ctrl.setVariant(kStaticDeepSeekVariant);
     EXPECT(frame().charReq.pixelsDirty);
     EXPECT(!frame().charReq.pixelsDirty);
     std::cout << "[PASS] testDeepSeekStaticFigure\n";
@@ -4310,6 +4398,7 @@ int main() {
     testHumanoidVolumetric3DTurn();
     testGpuD3D12VolumetricRenderAndBenchmark();
     testGpuD3D12SettingsUiAndSwitching();
+    testDeepSeekAnimatedFigure();
     testDeepSeekStaticFigure();
     testCosplayStationOutfitAndHeadwear();
     testNoHeadTransparentCutoutHoles();

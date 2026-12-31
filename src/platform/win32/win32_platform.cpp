@@ -526,11 +526,13 @@ struct Win32App {
         add(sSub, kCmdSizeXLarge, L"超大 (240%)", std::abs(ctrl.config().sizeScale - 2.40f) < 0.08f);
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sSub), L"角色尺寸");
 
-        HMENU btSub = CreatePopupMenu();
-        add(btSub, kCmdBodyStandard, L"标准比例", ctrl.config().bodyType == BodyType::Standard);
-        add(btSub, kCmdBodyChibi, L"幼态小短腿 (推荐)", ctrl.config().bodyType == BodyType::Chibi);
-        add(btSub, kCmdBodyMini, L"超Q豆丁", ctrl.config().bodyType == BodyType::Mini);
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(btSub), L"体型比例");
+        if (!ctrl.activeVariant().isModel3D && !ctrl.activeVariant().isStatic) {
+            HMENU btSub = CreatePopupMenu();
+            add(btSub, kCmdBodyStandard, L"标准比例", ctrl.config().bodyType == BodyType::Standard);
+            add(btSub, kCmdBodyChibi, L"幼态小短腿 (推荐)", ctrl.config().bodyType == BodyType::Chibi);
+            add(btSub, kCmdBodyMini, L"超Q豆丁", ctrl.config().bodyType == BodyType::Mini);
+            AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(btSub), L"体型比例");
+        }
 
         const auto& catalog = cosplayCatalog();
         const std::string baseId = ctrl.activeMeta().id;

@@ -73,8 +73,10 @@ public:
     int loadedVariantCount() const;
 
 private:
-    bool isStaticVariant() const { return !spec_.variants.empty() && spec_.variants[variantIndex_].isStatic; }
+    bool usesPortrait(int idx) const;
+    bool isStaticVariant() const { return !spec_.variants.empty() && usesPortrait(variantIndex_); }
     void drawPortrait(Canvas2D& canvas, int variant, RectF destination) const;
+    void updateDragProp(const InputSnapshot& input, float dt);
     void ensureVariantLoaded(int idx) const;
     void unloadOtherVariants(int keepIdx);
     void clearAniClips();

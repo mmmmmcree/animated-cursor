@@ -58,6 +58,8 @@ public:
     void setChaseSpeed(float speed) override { chaseSpeed_ = clampf(speed, 0.40f, 2.50f); }
     void setFollowMode(FollowMode mode) override { followMode_ = mode; }
     void setOffset(Vec2 offset) override { offset_ = offset; }
+    void setCosplay(const std::string& outfitId, const std::string& headwearId,
+                    const std::string& appendageId = "") override;
     void onMonitorChanged(const RectI& area, float dpiScale, Vec2 cursorPos) override;
 
     void update(const InputSnapshot& input, double dt) override;
@@ -140,6 +142,7 @@ private:
                           const GlbBlendFrom* outgoing = nullptr) const;
     void renderCpuFallback(Canvas2D& canvas, const AnimPose3D& pose,
                            Vec2 pivotDip, float scale, float dpiScale) const;
+    int layerSideDip() const;
     void startState(Model3DState next, float dur);
 
     std::filesystem::path modelPath_;
@@ -147,6 +150,9 @@ private:
     std::string displayName_;
     ColorF accentColor_ = ColorF::fromHex(0x6CD4FF);
     bool managedByParent_ = false;
+    bool dafeiyu_ = false;
+    bool basin_ = false;
+    bool showTail_ = true;
     PngDecodeFn pngDecoder_;
 
     GlbModel model_;

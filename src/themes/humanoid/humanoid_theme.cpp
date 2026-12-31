@@ -118,8 +118,10 @@ ThemeMetadata HumanoidTheme::metadata() const {
     m.id = spec_.id;
     m.displayName = spec_.displayName;
     m.description = spec_.description;
-    for (const auto& v : spec_.variants) {
-        m.variants.push_back(ThemeVariantInfo{v.name, v.isStatic});
+    for (int i = 0; i < static_cast<int>(spec_.variants.size()); ++i) {
+        const auto& variant = spec_.variants[i];
+        const bool portrait = usesPortrait(i);
+        m.variants.push_back(ThemeVariantInfo{variant.name, portrait, variant.isModel3D && !portrait});
     }
     m.accentColor = spec_.accentColor;
     m.supportsCornerStripToggle = spec_.supportsCornerStripToggle;
@@ -167,6 +169,13 @@ void HumanoidTheme::loadAniClips() const {
     loadOne(aniSpec_.petrified.relPath, aniSpec_.petrified.stripSpec, aniPetrified_);
     loadOne(aniSpec_.peek.relPath, aniSpec_.peek.stripSpec, aniPeek_);
     aniLoaded_ = true;
+}
+
+bool HumanoidTheme::usesPortrait(int idx) const {
+    const auto& variant = spec_.variants[idx];
+    // A model can share the pre-rendered variant's directory as its fallback.
+    return variant.isStatic || (variant.isModel3D && !variant.styleSubdir.empty() &&
+                                model3dLoadAttemptedIdx_ == idx && model3dVariantIdx_ != idx);
 }
 
 void HumanoidTheme::ensureVariantLoaded(int idx) const {
@@ -218,19 +227,24 @@ void HumanoidTheme::ensureVariantLoaded(int idx) const {
                 mOpts.chaseSpeed = chaseSpeed_;
                 mOpts.followMode = followMode_;
                 mOpts.offset = offset_;
+                mOpts.cosplayHeadwear = cosplayHeadwear_;
+                mOpts.cosplayAppendage = cosplayAppendage_;
                 mOpts.pngDecoder = pngDecoder_;
-                model3d_->initialize(mOpts);
-                model3d_->onMonitorChanged(monitorRect_, dpiScale_, cursorPos_);
-                model3d_->setExternalChaseOutput(chaseOut_);
-                model3dVariantIdx_ = safeIdx;
+                if (model3d_->initialize(mOpts) && model3d_->isLoaded()) {
+                    model3d_->onMonitorChanged(monitorRect_, dpiScale_, cursorPos_);
+                    model3d_->setExternalChaseOutput(chaseOut_);
+                    model3dVariantIdx_ = safeIdx;
+                } else {
+                    model3d_.reset();
+                }
             }
         }
-        return;
+        if (!usesPortrait(safeIdx)) return;
     }
 
     if (stylePacks_[safeIdx].anyLoaded() || !pngDecoder_ || vd.styleSubdir.empty()) return;
     const auto dirs = platform::themeSearchDirs();
-    if (vd.isStatic) {
+    if (usesPortrait(safeIdx)) {
         // Each choice is a complete render from the same camera, including occlusion
         // and contact shadows. Do not cut up the face, hair or tail as sticker layers.
         const std::string hat = cosplayHeadwear_ == "basin" ? "basin" : "ribbon";
@@ -370,15 +384,17 @@ void HumanoidTheme::setCosplay(const std::string& outfitId, const std::string& h
     cosplayOutfit_ = std::move(nextOutfit);
     cosplayHeadwear_ = std::move(nextHeadwear);
     cosplayAppendage_ = std::move(nextAppendage);
+    if (model3d_) model3d_->setCosplay(cosplayOutfit_, cosplayHeadwear_, cosplayAppendage_);
+    pixelsDirty_ = true;
+    if (model3dVariantIdx_ == variantIndex_) return;
     if (!spec_.variants.empty() && stylePacks_.size() == spec_.variants.size()) {
         int safeIdx = std::clamp(variantIndex_, 0, static_cast<int>(spec_.variants.size()) - 1);
         if (!spec_.variants[safeIdx].isAniVariant && !spec_.variants[safeIdx].isSdf3D &&
-            !spec_.variants[safeIdx].isModel3D) {
+            (!spec_.variants[safeIdx].isModel3D || usesPortrait(safeIdx))) {
             stylePacks_[safeIdx].clear();
             ensureVariantLoaded(safeIdx);
         }
     }
-    pixelsDirty_ = true;
     if (isStaticVariant()) return;
     animator_.impulseSquash(-3.2f);
     animator_.notifyPoseEvent();
@@ -694,6 +710,16 @@ void HumanoidTheme::update(const InputSnapshot& input, double dtRaw) {
         nextIdleMicroAct_ = animTime_ + 6.5;
     }
 
+    updateDragProp(input, dt);
+    if (isModel3DVar && model3d_) {
+        // The model consumes the shared chase output, but owns its animation
+        // clock. Skip the sticker rig and its sprite render signature.
+        model3d_->setExternalChaseOutput(chaseOut_);
+        model3d_->update(input, dt);
+        particles_.clear();
+        return;
+    }
+
     HumanoidExpr prevExpr = expr_;
     if (input.dragging) expr_ = HumanoidExpr::HoldProp;
     else if (animTime_ < shockUntil_) expr_ = HumanoidExpr::Shock;
@@ -710,15 +736,6 @@ void HumanoidTheme::update(const InputSnapshot& input, double dtRaw) {
     else if (spec_.hasAnyaFx && isBusyCursor && idleQuietSec_ < 2.0f) expr_ = HumanoidExpr::Smug;
     else if (spec_.hasAnyaFx && input.semanticCursor == CursorSemantic::Cross) expr_ = HumanoidExpr::HoldProp;
     else expr_ = HumanoidExpr::Normal;
-
-    if (isModel3DVar && model3d_) {
-        model3d_->setScale(scale_);
-        model3d_->setChaseSpeed(chaseSpeed_);
-        model3d_->setFollowMode(followMode_);
-        model3d_->setOffset(offset_);
-        model3d_->setExternalChaseOutput(chaseOut_);
-        model3d_->update(input, dt);
-    }
 
     if (expr_ != prevExpr) animator_.impulseSquash(-2.4f);
 
@@ -750,29 +767,6 @@ void HumanoidTheme::update(const InputSnapshot& input, double dtRaw) {
     HumanoidAnimOutput ao = animator_.step(chaseOut_, expr_, pack, vd.isPixel, spec_.hasAnyaFx,
                                            scale_, animTime_, quietSec_, dt, lookRelNorm, chaseSpeed_);
 
-    if (input.dragging) {
-        bool wasDragging = propDragging_;
-        propActive_ = true;
-        propDragging_ = true;
-        Vec2 prev = propPos_;
-        propPos_ = computeDragPropPos(input.cursorPos, monitorRect_, scale_, dpiScale_, 26.0f, &propFlipX_, &propFlipY_);
-        propVel_ = wasDragging ? lerp2(propVel_, (propPos_ - prev) / std::max(0.004f, dt), 0.36f) : Vec2{};
-        propRot_ = std::fmod(propRot_ + dt * 2.8f, kTau);
-        propAlpha_ = 1.0f;
-    } else if (propDragging_) {
-        propDragging_ = false;
-        propReleaseTime_ = animTime_;
-    } else if (propActive_) {
-        double elapsed = animTime_ - propReleaseTime_;
-        if (elapsed > 0.9) propActive_ = false;
-        else {
-            propVel_.y += 480.0f * dpiScale_ * dt;
-            propVel_ *= std::exp(-2.6f * dt);
-            propPos_ += propVel_ * dt;
-            propAlpha_ = 1.0f - smoothstep(0.42f, 0.9f, static_cast<float>(elapsed));
-        }
-    }
-
     particles_.update(dt);
 
     int w = 0, h = 0;
@@ -783,7 +777,7 @@ void HumanoidTheme::update(const InputSnapshot& input, double dtRaw) {
     float subY = (idealTop - std::floor(idealTop)) / dpiScale_;
     float airLift = (chaseOut_.state == ChaseState::PounceAir) ? chaseOut_.airHeight : ao.hopLift;
     uint64_t sig = computeRenderSignature(ao, airLift + ao.flipHopDip, subX, subY);
-    if (sig != lastRenderSig_ || vd.isAniVariant || isModel3DVar) {
+    if (sig != lastRenderSig_ || vd.isAniVariant) {
         pixelsDirty_ = true;
         lastRenderSig_ = sig;
     } else {
@@ -1215,7 +1209,7 @@ void HumanoidTheme::renderHumanoid(Canvas2D& canvas, Vec2 pivot, HumanoidExpr ex
     const int safeVar = std::clamp(variant, 0, static_cast<int>(spec_.variants.size()) - 1);
     ensureVariantLoaded(safeVar);
     const auto& vd = spec_.variants[safeVar];
-    if (vd.isStatic) {
+    if (usesPortrait(safeVar)) {
         const float side = vd.baseHeightDip * scale_;
         canvas.setTransform(Mat2D::scale(dpiScale, dpiScale));
         drawPortrait(canvas, safeVar, {pivot.x - side * 0.5f, pivot.y - side, pivot.x + side * 0.5f, pivot.y});
@@ -1223,10 +1217,6 @@ void HumanoidTheme::renderHumanoid(Canvas2D& canvas, Vec2 pivot, HumanoidExpr ex
     }
     if (vd.isModel3D && model3d_) {
         model3d_->renderCharacter(canvas, dpiScale);
-        canvas.pushTransform();
-        canvas.concatTransform(Mat2D::translate(pivot.x, pivot.y));
-        particles_.render(canvas);
-        canvas.popTransform();
         return;
     }
     if (vd.isAniVariant && hasAniSpec_) {
@@ -1373,6 +1363,10 @@ void HumanoidTheme::renderCharacter(Canvas2D& canvas, float dpiScale) {
         canvas.setTransform(Mat2D{});
         drawPortrait(canvas, variantIndex_, {0, 0, float(canvas.width()), float(canvas.height())});
         pixelsDirty_ = false;
+        return;
+    }
+    if (model3d_ && model3dVariantIdx_ == variantIndex_) {
+        model3d_->renderCharacter(canvas, dpiScale);
         return;
     }
     int w = 0, h = 0;
@@ -1612,6 +1606,31 @@ bool HumanoidTheme::buildGpuScene(gpu::GpuFrameScene& outScene, float dpiScale) 
     }
 
     return true;
+}
+
+void HumanoidTheme::updateDragProp(const InputSnapshot& input, float dt) {
+    if (input.dragging) {
+        bool wasDragging = propDragging_;
+        propActive_ = true;
+        propDragging_ = true;
+        Vec2 prev = propPos_;
+        propPos_ = computeDragPropPos(input.cursorPos, monitorRect_, scale_, dpiScale_, 26.0f, &propFlipX_, &propFlipY_);
+        propVel_ = wasDragging ? lerp2(propVel_, (propPos_ - prev) / std::max(0.004f, dt), 0.36f) : Vec2{};
+        propRot_ = std::fmod(propRot_ + dt * 2.8f, kTau);
+        propAlpha_ = 1.0f;
+    } else if (propDragging_) {
+        propDragging_ = false;
+        propReleaseTime_ = animTime_;
+    } else if (propActive_) {
+        double elapsed = animTime_ - propReleaseTime_;
+        if (elapsed > 0.9) propActive_ = false;
+        else {
+            propVel_.y += 480.0f * dpiScale_ * dt;
+            propVel_ *= std::exp(-2.6f * dt);
+            propPos_ += propVel_ * dt;
+            propAlpha_ = 1.0f - smoothstep(0.42f, 0.9f, static_cast<float>(elapsed));
+        }
+    }
 }
 
 LayerRequest HumanoidTheme::propLayerRequest() const {

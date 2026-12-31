@@ -1,9 +1,10 @@
 大肥鱼 · 女仆装与干饭铁盆
-静态造型研究    |    Blender 4.5 LTS
+实时动画与静态造型    |    Blender 4.5 LTS
 
 源模型位于 resources/models/dafeiyu/dafeiyu-crown.blend，场景中的两个集合分别展示白发带与干饭铁盆。
 Animated Cursor 使用 tools/render_dafeiyu.py 分别渲染两种头饰、带尾或隐藏尾巴的正面透明图，随程序分发四张 PNG。
-模型未保留原有骨架、动作和表情轨，图中头饰与鲸尾的形态仅用于本次静态设计。
+静态源文件未保留原有骨架、动作和表情轨。
+动态版 dafeiyu.glb 由 Animated Cursor 的 tools/rig_dafeiyu.py 从同一源文件生成。模型经过减面、重新绑定和材质转换，保留两套头饰各自的发束，共用身体和可选鲸尾。另制 18 根骨骼、16 段动作及两组眼睑形态键。
 
 模型及贴图来源
 PekolandBBQ · Deepseek（大肥鱼）Q 版 3D 模型 v1.0.2
@@ -42,6 +43,6 @@ https://aigengtu.com/zh/meme/3877
 这些外部参考图未随主题分发。
 
 许可
-本包内的静态模型和渲染图沿用原模型的 CC BY-NC-SA 4.0 许可。
+本包内的动态及静态模型、贴图和渲染图沿用原模型的 CC BY-NC-SA 4.0 许可。
 使用时请保留署名、来源及许可链接，注明改动，仅限非商业用途，演绎作品按相同许可共享。
 https://creativecommons.org/licenses/by-nc-sa/4.0/

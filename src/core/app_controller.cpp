@@ -170,10 +170,21 @@ void AppController::cycleVariant() {
     setVariant(next);
 }
 
+const ThemeVariantInfo& AppController::activeVariant() const {
+    static const ThemeVariantInfo empty;
+    if (activeMeta_.variants.empty()) return empty;
+    const int last = static_cast<int>(activeMeta_.variants.size()) - 1;
+    return activeMeta_.variants[std::clamp(config_.variantIndex, 0, last)];
+}
+
 void AppController::setVariant(int index) {
     if (activeMeta_.variants.empty()) return;
     config_.variantIndex = std::clamp(index, 0, static_cast<int>(activeMeta_.variants.size()) - 1);
-    if (activeTheme_) activeTheme_->setVariant(config_.variantIndex);
+    if (activeTheme_) {
+        activeTheme_->setVariant(config_.variantIndex);
+        // Lazy model loading can resolve a variant to its static fallback.
+        activeMeta_ = activeTheme_->metadata();
+    }
     saveConfig();
 }
 
@@ -365,7 +376,10 @@ HotReloadEvents AppController::pollHotReload(double nowSec) {
                     : registry_.defaultThemeId();
                 activateTheme(chosen, config_.variantIndex);
             } else if (activeTheme_) {
-                if (config_.variantIndex != prevVar) activeTheme_->setVariant(config_.variantIndex);
+                if (config_.variantIndex != prevVar) {
+                    activeTheme_->setVariant(config_.variantIndex);
+                    activeMeta_ = activeTheme_->metadata();
+                }
                 activeTheme_->setCosplay(config_.cosplayOutfit, config_.cosplayHeadwear, config_.cosplayAppendage);
                 activeTheme_->setBodyType(config_.bodyType);
                 activeTheme_->setScale(effectiveThemeScale());

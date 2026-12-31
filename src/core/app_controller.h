@@ -86,6 +86,7 @@ public:
     const AppConfig& config() const { return config_; }
     const ThemeRegistry& registry() const { return registry_; }
     const ThemeMetadata& activeMeta() const { return activeMeta_; }
+    const ThemeVariantInfo& activeVariant() const;
     const Canvas2D& charCanvas() const { return charCanvas_; }
     const Canvas2D& propCanvas() const { return propCanvas_; }
     const gpu::GpuFrameScene& charGpuScene() const { return charGpuScene_; }

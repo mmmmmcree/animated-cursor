@@ -13,6 +13,7 @@ namespace ac {
 struct ThemeVariantInfo {
     std::string name;
     bool isStatic = false;
+    bool isModel3D = false;
 };
 
 struct ThemeMetadata {
