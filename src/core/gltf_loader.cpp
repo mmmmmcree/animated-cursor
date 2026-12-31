@@ -29,6 +29,8 @@ constexpr uint32_t kCompFloat = 5126u;
 constexpr size_t kMaxJsonDepth = 128;
 constexpr size_t kMaxAccessorCount = 5000000u;
 constexpr uint32_t kMaxSkinJoints = 64u;
+// Cap decoded storage, including repeated references to the same sparse data.
+constexpr size_t kMaxAnimationFloats = 16u * 1024u * 1024u;
 
 std::atomic<uint64_t> gNextTexId{0x2000000000000001ULL};
 std::atomic<uint64_t> gNextMeshId{0x2800000000000001ULL};
@@ -575,6 +577,7 @@ struct GltfAccessor {
     bool normalized = false;
     size_t count = 0;
     int numComponents = 0;
+    const JsonValue* sparse = nullptr;
 };
 
 struct GltfNode {
@@ -588,6 +591,12 @@ struct GltfNode {
     float s[3]{1.0f, 1.0f, 1.0f};
     Mat4 localMat = mat4Identity();
     Mat4 worldMat = mat4Identity();
+    size_t depth = 0;
+    size_t order = 0;
+    size_t weightOffset = 0;
+    size_t weightCount = 0;
+    bool animatedTransform = false;
+    int rigidBone = -1;
 };
 
 struct GltfSkin {
@@ -621,7 +630,7 @@ public:
     GltfContext(const JsonValue& root, const uint8_t* binPtr, size_t binSize)
         : root_(root), binPtr_(binPtr), binSize_(binSize) {}
 
-    void parseTables() {
+    bool parseTables() {
         if (const auto* bvs = root_.get("bufferViews"); bvs && bvs->isArray()) {
             bufferViews_.reserve(bvs->arrVal.size());
             for (const auto& j : bvs->arrVal) {
@@ -638,16 +647,23 @@ public:
             for (const auto& j : accs->arrVal) {
                 GltfAccessor a{};
                 a.bufferView = j.getInt("bufferView", -1);
+                if (a.bufferView < 0 && j.get("bufferView")) return false;
                 a.byteOffset = static_cast<size_t>(std::max(0, j.getInt("byteOffset", 0)));
                 a.componentType = static_cast<uint32_t>(std::max(0, j.getInt("componentType", 0)));
                 a.normalized = j.getBool("normalized", false);
                 a.count = static_cast<size_t>(std::max(0, j.getInt("count", 0)));
                 a.numComponents = typeComponentCount(j.getString("type"));
+                a.sparse = j.get("sparse");
                 accessors_.push_back(a);
             }
         }
-        parseNodes();
+        if (!parseNodes()) return false;
         parseSkins();
+        return true;
+    }
+
+    const GltfAccessor* accessor(int index) const {
+        return index >= 0 && static_cast<size_t>(index) < accessors_.size() ? &accessors_[index] : nullptr;
     }
 
     const GltfBufferView* bufferView(int idx) const {
@@ -668,19 +684,23 @@ public:
         out.clear();
         const uint8_t* base = nullptr;
         size_t stride = 0;
-        const GltfAccessor* acc = resolveAccessor(accIdx, expectedComps, base, stride);
-        if (!acc) return false;
+        const GltfAccessor* acc = accessor(accIdx);
+        if (!acc || acc->numComponents != expectedComps || acc->count > kMaxAccessorCount) return false;
+        if (acc->bufferView < 0) {
+            if (!acc->sparse || acc->byteOffset) return false;
+        } else if (!resolveAccessor(accIdx, expectedComps, base, stride)) return false;
 
         const size_t compSz = componentByteSize(acc->componentType);
+        if (!compSz) return false;
         out.resize(acc->count * static_cast<size_t>(expectedComps), 0.0f);
-        for (size_t i = 0; i < acc->count; ++i) {
+        for (size_t i = 0; base && i < acc->count; ++i) {
             const uint8_t* elem = base + i * stride;
             for (int c = 0; c < expectedComps; ++c) {
                 out[i * static_cast<size_t>(expectedComps) + static_cast<size_t>(c)] =
                     readCompFloat(elem + static_cast<size_t>(c) * compSz, acc->componentType, acc->normalized);
             }
         }
-        return true;
+        return !acc->sparse || applySparse(*acc, out);
     }
 
     bool readAccessorUints(int accIdx, int expectedComps, std::vector<uint32_t>& out) const {
@@ -722,9 +742,45 @@ public:
     }
 
     const std::vector<GltfNode>& nodes() const { return nodes_; }
+    std::vector<GltfNode>& nodes() { return nodes_; }
+    const std::vector<int>& traversal() const { return traversal_; }
     const std::vector<GltfSkin>& skins() const { return skins_; }
 
 private:
+    // Blender often stores shape keys as sparse deltas over a zero base.
+    bool applySparse(const GltfAccessor& acc, std::vector<float>& out) const {
+        const size_t count = static_cast<size_t>(acc.sparse->getInt("count"));
+        const auto* indices = acc.sparse->get("indices");
+        const auto* values = acc.sparse->get("values");
+        if (count == 0 || count > acc.count || !indices || !values) return false;
+        const auto type = indices->getInt("componentType");
+        if (type != kCompUByte && type != kCompUShort && type != kCompUInt) return false;
+        const auto slice = [&](const JsonValue& obj, size_t elemSize) -> const uint8_t* {
+            const uint8_t* bytes = nullptr;
+            size_t size = 0;
+            const int view = obj.getInt("bufferView");
+            const auto offset = static_cast<size_t>(obj.getInt("byteOffset", 0));
+            if (!bufferViewSlice(view, bytes, size) || bufferView(view)->byteStride ||
+                offset > size || count > (size - offset) / elemSize) return nullptr;
+            return bytes + offset;
+        };
+        const size_t indexSize = componentByteSize(type);
+        const size_t valueSize = componentByteSize(acc.componentType);
+        const auto* ids = slice(*indices, indexSize);
+        const auto* data = slice(*values, valueSize * acc.numComponents);
+        if (!ids || !data) return false;
+        size_t next = 0;
+        for (size_t i = 0; i < count; ++i) {
+            const size_t id = indexSize == 1 ? *ids : (indexSize == 2 ? readU16LE(ids) : readU32LE(ids));
+            if (id < next || id >= acc.count) return false;
+            next = id + 1;
+            ids += indexSize;
+            for (int k = 0; k < acc.numComponents; ++k, data += valueSize)
+                out[id * acc.numComponents + k] = readCompFloat(data, acc.componentType, acc.normalized);
+        }
+        return true;
+    }
+
     const GltfAccessor* resolveAccessor(int accIdx, int expectedComps,
                                         const uint8_t*& outBase, size_t& outStride) const {
         if (accIdx < 0 || static_cast<size_t>(accIdx) >= accessors_.size()) return nullptr;
@@ -774,9 +830,9 @@ private:
         }
     }
 
-    void parseNodes() {
+    bool parseNodes() {
         const auto* jNodes = root_.get("nodes");
-        if (!jNodes || !jNodes->isArray()) return;
+        if (!jNodes || !jNodes->isArray()) return true;
         nodes_.resize(jNodes->arrVal.size());
         for (size_t i = 0; i < jNodes->arrVal.size(); ++i) {
             const auto& j = jNodes->arrVal[i];
@@ -787,9 +843,10 @@ private:
             if (const auto* ch = j.get("children"); ch && ch->isArray()) {
                 for (const auto& c : ch->arrVal) {
                     const int ci = c.asInt(-1);
-                    if (ci >= 0 && static_cast<size_t>(ci) < nodes_.size()) {
-                        n.children.push_back(ci);
-                    }
+                    if (ci < 0 || static_cast<size_t>(ci) >= nodes_.size() || nodes_[ci].parent != -1)
+                        return false;
+                    nodes_[ci].parent = static_cast<int>(i);
+                    n.children.push_back(ci);
                 }
             }
             if (const auto* mat = j.get("matrix"); mat && mat->isArray() && mat->arrVal.size() == 16) {
@@ -808,21 +865,20 @@ private:
                 n.localMat = mat4FromTRS(n.t, n.q, n.s);
             }
         }
-        for (size_t i = 0; i < nodes_.size(); ++i) {
-            for (int c : nodes_[i].children) {
-                if (nodes_[static_cast<size_t>(c)].parent == -1) {
-                    nodes_[static_cast<size_t>(c)].parent = static_cast<int>(i);
-                }
-            }
-        }
+        // With one parent at most, cycles cannot be reached from a root. Reject
+        // them here before any skeleton walk follows parent links.
         for (size_t i = 0; i < nodes_.size(); ++i) {
             if (nodes_[i].parent == -1) propagateWorld(static_cast<int>(i), mat4Identity(), 0);
         }
+        return traversal_.size() == nodes_.size();
     }
 
     void propagateWorld(int nodeIdx, const Mat4& parentWorld, size_t depth) {
         if (depth > kMaxJsonDepth || nodeIdx < 0 || static_cast<size_t>(nodeIdx) >= nodes_.size()) return;
         GltfNode& n = nodes_[static_cast<size_t>(nodeIdx)];
+        n.depth = depth;
+        n.order = traversal_.size();
+        traversal_.push_back(nodeIdx);
         n.worldMat = mat4Mul(parentWorld, n.localMat);
         for (int c : n.children) propagateWorld(c, n.worldMat, depth + 1);
     }
@@ -849,6 +905,7 @@ private:
     std::vector<GltfBufferView> bufferViews_;
     std::vector<GltfAccessor> accessors_;
     std::vector<GltfNode> nodes_;
+    std::vector<int> traversal_;
     std::vector<GltfSkin> skins_;
 };
 
@@ -1083,7 +1140,8 @@ float linearToSrgb(float c) {
     return (c <= 0.0031308f) ? (12.92f * c) : (1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f);
 }
 
-void loadMaterials(const JsonValue& root, std::vector<GlbMaterial>& outMaterials) {
+void loadMaterials(const JsonValue& root, const std::vector<GlbTexture>& textures,
+                   std::vector<GlbMaterial>& outMaterials) {
     const auto* jMats = root.get("materials");
     if (!jMats || !jMats->isArray()) {
         outMaterials.push_back(GlbMaterial{});
@@ -1096,6 +1154,16 @@ void loadMaterials(const JsonValue& root, std::vector<GlbMaterial>& outMaterials
         mat.doubleSided = j.getBool("doubleSided", false);
         mat.alphaCutoff = j.getFloat("alphaCutoff", 0.45f);
         mat.alphaMask = (j.getString("alphaMode") == "MASK");
+        if (const auto* extras = j.get("extras")) {
+            // Reuse only decoded, embedded textures. A malformed optional mask
+            // leaves the normal material path intact, including its base texture.
+            const auto* value = extras->get("faceSdfTexture");
+            const int idx = value ? value->asInt(-1) : -1;
+            if (idx >= 0 && value->numVal == idx && static_cast<size_t>(idx) < textures.size() &&
+                textures[static_cast<size_t>(idx)].texId != 0) {
+                mat.faceSdfTexture = idx;
+            }
+        }
 
         float metallicFactor = 0.0f;
         if (const auto* pbr = j.get("pbrMetallicRoughness")) {
@@ -1145,7 +1213,7 @@ void computeSmoothNormals(std::vector<gpu::GpuVertex3D>& verts, const std::vecto
     }
 }
 
-void buildSkeleton(const GltfContext& ctx, GlbModel& model, std::unordered_map<int, int>& nodeToBone) {
+bool buildSkeleton(const GltfContext& ctx, GlbModel& model, std::unordered_map<int, int>& nodeToBone) {
     const auto& nodes = ctx.nodes();
     const auto& skins = ctx.skins();
     int primarySkin = -1;
@@ -1162,12 +1230,13 @@ void buildSkeleton(const GltfContext& ctx, GlbModel& model, std::unordered_map<i
         GlbBone root{};
         root.name = "root";
         model.bones.push_back(std::move(root));
-        return;
+        return true;
     }
 
     const GltfSkin& sk = skins[static_cast<size_t>(primarySkin)];
     std::vector<Mat4> invBinds;
-    if (sk.inverseBindAccessor >= 0) ctx.readAccessorMat4s(sk.inverseBindAccessor, invBinds);
+    if (sk.inverseBindAccessor >= 0 &&
+        (!ctx.readAccessorMat4s(sk.inverseBindAccessor, invBinds) || invBinds.size() < sk.joints.size())) return false;
 
     model.hasSkin = true;
     const size_t jointCount = std::min<size_t>(sk.joints.size(), kMaxSkinJoints);
@@ -1183,31 +1252,193 @@ void buildSkeleton(const GltfContext& ctx, GlbModel& model, std::unordered_map<i
             std::memcpy(b.restTranslation, n.t, sizeof(b.restTranslation));
             std::memcpy(b.restRotation, n.q, sizeof(b.restRotation));
             std::memcpy(b.restScale, n.s, sizeof(b.restScale));
-            nodeToBone.emplace(nodeIdx, static_cast<int>(i));
-        }
+            if (!nodeToBone.emplace(nodeIdx, static_cast<int>(i)).second) return false;
+        } else return false;
         model.bones.push_back(std::move(b));
     }
 
     for (auto& b : model.bones) {
-        int cur = (b.nodeIndex >= 0 && static_cast<size_t>(b.nodeIndex) < nodes.size())
-                      ? nodes[static_cast<size_t>(b.nodeIndex)].parent
-                      : -1;
+        int cur = nodes[b.nodeIndex].parent;
+        Mat4 local = nodes[b.nodeIndex].localMat;
         while (cur >= 0 && static_cast<size_t>(cur) < nodes.size()) {
             auto it = nodeToBone.find(cur);
             if (it != nodeToBone.end()) {
                 b.parentIndex = it->second;
                 break;
             }
+            local = mat4Mul(nodes[cur].localMat, local);
             cur = nodes[static_cast<size_t>(cur)].parent;
         }
-        // Preserve non-joint Armature container transforms on root bones.
-        if (b.parentIndex == -1 && b.nodeIndex >= 0 &&
-            static_cast<size_t>(b.nodeIndex) < nodes.size() &&
-            nodes[static_cast<size_t>(b.nodeIndex)].parent >= 0) {
-            decomposeMat4ToTRS(nodes[static_cast<size_t>(b.nodeIndex)].worldMat,
-                               b.restTranslation, b.restRotation, b.restScale);
+        // Procedural fallback also needs any non-joint spacers between bones.
+        if (cur != nodes[b.nodeIndex].parent)
+            decomposeMat4ToTRS(local, b.restTranslation, b.restRotation, b.restScale);
+    }
+    return true;
+}
+
+constexpr size_t kMaxMorphTargets = 256;
+
+bool normalizeQuaternion(float* q) {
+    const float len = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (!std::isfinite(len) || len <= 1e-8f) return false;
+    for (int i = 0; i < 4; ++i) q[i] /= len;
+    return true;
+}
+
+bool prepareMorphWeights(const JsonValue& root, GltfContext& ctx, const std::vector<int>& meshNodes,
+                         GlbModel& model) {
+    const auto* meshes = root.get("meshes");
+    if (!meshes) return true;
+    for (int id : meshNodes) {
+        auto& node = ctx.nodes()[id];
+        if (static_cast<size_t>(node.mesh) >= meshes->arrVal.size()) continue;
+        const auto& mesh = meshes->arrVal[node.mesh];
+        const auto* prims = mesh.get("primitives");
+        if (!prims || prims->arrVal.empty()) continue;
+        const auto* targets = prims->arrVal.front().get("targets");
+        node.weightCount = targets ? targets->arrVal.size() : 0;
+        if (node.weightCount > kMaxMorphTargets) return false;
+        for (const auto& prim : prims->arrVal) {
+            const auto* t = prim.get("targets");
+            if ((t ? t->arrVal.size() : 0) != node.weightCount) return false;
+        }
+        if (!node.weightCount) continue;
+        const auto* weights = root.get("nodes")->arrVal[id].get("weights");
+        if (!weights) weights = mesh.get("weights");
+        if (weights && weights->arrVal.size() != node.weightCount) return false;
+        node.weightOffset = model.defaultWeights.size();
+        for (size_t k = 0; k < node.weightCount; ++k) {
+            const float value = weights ? weights->arrVal[k].asFloat() : 0.0f;
+            if (!std::isfinite(value)) return false;
+            model.defaultWeights.push_back(value);
         }
     }
+    return true;
+}
+
+bool readAnimationValues(const GltfContext& ctx, int index, int components, size_t count,
+                         bool allowNormalized, size_t& budget, std::vector<float>& values) {
+    const auto* acc = ctx.accessor(index);
+    if (!acc || count == 0 || count > budget / components || acc->count != count) return false;
+    if (acc->componentType == kCompFloat) {
+        if (acc->normalized) return false;
+    } else if (!allowNormalized || !acc->normalized || acc->componentType == kCompUInt) return false;
+    if (!ctx.readAccessorFloats(index, components, values)) return false;
+    budget -= values.size();
+    return std::all_of(values.begin(), values.end(), [](float v) { return std::isfinite(v); });
+}
+
+bool loadAnimations(const JsonValue& root, GltfContext& ctx, GlbModel& model, size_t& budget) {
+    const auto* animations = root.get("animations");
+    if (!animations) return true;
+    if (!animations->isArray()) return false;
+    auto& nodes = ctx.nodes();
+    for (const auto& obj : animations->arrVal) {
+        const auto* samplers = obj.get("samplers");
+        const auto* channels = obj.get("channels");
+        if (!samplers || !channels || !channels->isArray()) return false;
+        GlbAnimation clip;
+        clip.name = obj.getString("name");
+        for (const auto& item : channels->arrVal) {
+            const auto* target = item.get("target");
+            const auto samplerIndex = static_cast<size_t>(item.getInt("sampler"));
+            if (!target || samplerIndex >= samplers->arrVal.size()) return false;
+            const auto& sampler = samplers->arrVal[samplerIndex];
+            const auto path = target->getString("path");
+            if (path == "pointer") continue; // KHR_animation_pointer is outside the skin pipeline.
+            GlbAnimationChannel track;
+            track.nodeIndex = target->getInt("node");
+            if (static_cast<size_t>(track.nodeIndex) >= nodes.size()) return false;
+            auto& node = nodes[track.nodeIndex];
+            if (path == "translation") track.path = GlbAnimationPath::Translation;
+            else if (path == "rotation") track.path = GlbAnimationPath::Rotation;
+            else if (path == "scale") track.path = GlbAnimationPath::Scale;
+            else if (path == "weights") track.path = GlbAnimationPath::Weights;
+            else return false;
+
+            const auto interpolation = sampler.getString("interpolation");
+            if (interpolation == "STEP") track.interpolation = GlbInterpolation::Step;
+            else if (interpolation == "CUBICSPLINE") track.interpolation = GlbInterpolation::CubicSpline;
+            else if (sampler.get("interpolation") && interpolation != "LINEAR") return false;
+            const bool cubic = track.interpolation == GlbInterpolation::CubicSpline;
+            const bool weights = track.path == GlbAnimationPath::Weights;
+            const bool rotation = track.path == GlbAnimationPath::Rotation;
+            const int input = sampler.getInt("input");
+            const auto* times = ctx.accessor(input);
+            if (!times || (cubic && times->count < 2) ||
+                !readAnimationValues(ctx, input, 1, times->count, false, budget, track.times)) return false;
+            float lastTime = -1.0f;
+            for (float t : track.times) {
+                if (t < 0 || t <= lastTime) return false;
+                lastTime = t;
+            }
+            // Morph output is a flattened SCALAR accessor. TRS is VEC3/VEC4.
+            const size_t count = track.times.size() * (cubic ? 3u : 1u) * (weights ? node.weightCount : 1u);
+            if (!readAnimationValues(ctx, sampler.getInt("output"), weights ? 1 : rotation ? 4 : 3,
+                                     count, weights || rotation, budget, track.values)) return false;
+            if (rotation) {
+                // Normalize decoded integer quaternions before SLERP. Cubic
+                // derivatives are not unit quaternions and must stay untouched.
+                for (size_t i = cubic ? 4 : 0; i < track.values.size(); i += cubic ? 12 : 4)
+                    if (!normalizeQuaternion(track.values.data() + i)) return false;
+            }
+            if (!weights) node.animatedTransform = true;
+            clip.durationSec = std::max(clip.durationSec, lastTime);
+            clip.channels.push_back(std::move(track));
+        }
+        if (clip.channels.empty()) continue;
+        // Traverse the sorted channels once per sample, without a per-frame node lookup table.
+        std::sort(clip.channels.begin(), clip.channels.end(), [&](const auto& a, const auto& b) {
+            if (a.nodeIndex == b.nodeIndex) return a.path < b.path;
+            return nodes[a.nodeIndex].order < nodes[b.nodeIndex].order;
+        });
+        for (size_t i = 1; i < clip.channels.size(); ++i) {
+            const auto& a = clip.channels[i - 1];
+            const auto& b = clip.channels[i];
+            if (a.nodeIndex == b.nodeIndex && a.path == b.path) return false;
+        }
+        model.animations.push_back(std::move(clip));
+    }
+    return true;
+}
+
+bool prepareAnimationNodes(GltfContext& ctx, const std::vector<int>& meshNodes,
+                           const std::unordered_map<int, int>& nodeToBone, GlbModel& model) {
+    auto& nodes = ctx.nodes();
+    for (int id : ctx.traversal()) {
+        auto& node = nodes[id];
+        if (node.parent >= 0 && nodes[node.parent].animatedTransform) node.animatedTransform = true;
+    }
+    // Rigid objects can have their own TRS channels or inherit them from a parent.
+    // Reserve a matrix so vertices and shape-key deltas stay in mesh-local space.
+    for (int id : meshNodes) {
+        auto& node = nodes[id];
+        if (node.skin >= 0 || (!node.animatedTransform && !node.weightCount)) continue;
+        if (!model.hasSkin && model.bones.front().nodeIndex < 0) model.bones.clear();
+        if (model.bones.size() >= kMaxSkinJoints) return false;
+        node.rigidBone = static_cast<int>(model.bones.size());
+        GlbBone& bone = model.bones.emplace_back();
+        bone.nodeIndex = id;
+        bone.name = node.name;
+        decomposeMat4ToTRS(node.worldMat, bone.restTranslation, bone.restRotation, bone.restScale);
+    }
+    if (model.animations.empty()) return true;
+    model.animationNodes.reserve(nodes.size());
+    for (int id : ctx.traversal()) {
+        const auto& node = nodes[id];
+        auto& dst = model.animationNodes.emplace_back();
+        dst.nodeIndex = id;
+        dst.depth = node.depth;
+        dst.localMatrix = node.localMat;
+        dst.rigidBoneIndex = node.rigidBone;
+        dst.morphWeightOffset = node.weightOffset;
+        dst.morphWeightCount = node.weightCount;
+        if (auto it = nodeToBone.find(id); it != nodeToBone.end()) dst.boneIndex = it->second;
+        std::copy_n(node.t, 3, dst.translation.begin());
+        std::copy_n(node.q, 4, dst.rotation.begin());
+        std::copy_n(node.s, 3, dst.scale.begin());
+    }
+    return true;
 }
 
 void buildJointRemapForSkin(const GltfContext& ctx, int skinIdx,
@@ -1308,16 +1539,47 @@ void extractPrimitive(const JsonValue& prim, const GltfContext& ctx, const GltfN
                 v.j[0] = 0; v.j[1] = 0; v.j[2] = 0; v.j[3] = 0;
                 v.w[0] = 1.0f; v.w[1] = 0.0f; v.w[2] = 0.0f; v.w[3] = 0.0f;
             }
+        } else if (node.rigidBone >= 0) {
+            v.j[0] = static_cast<uint8_t>(node.rigidBone);
+            v.w[0] = 1.0f;
         } else {
             transformPoint(node.worldMat, v.px, v.py, v.pz);
             if (hasNorm) transformNormal(normalMat, v.nx, v.ny, v.nz);
-            v.j[0] = 0; v.j[1] = 0; v.j[2] = 0; v.j[3] = 0;
-            v.w[0] = 1.0f; v.w[1] = 0.0f; v.w[2] = 0.0f; v.w[3] = 0.0f;
+            // A baked rigid mesh must not accidentally inherit the first animated joint.
+            if (!model.hasSkin && model.bones.front().nodeIndex < 0) v.w[0] = 1.0f;
         }
     }
 
     if (!hasNorm) computeSmoothNormals(sm.vertices, sm.indices);
     model.submeshes.push_back(std::move(sm));
+}
+
+bool loadMorphTargets(const JsonValue& prim, const GltfContext& ctx, const GltfNode& node,
+                      GlbSubmesh& mesh, size_t& budget) {
+    if (!node.weightCount) return true;
+    mesh.morphWeightOffset = node.weightOffset;
+    std::vector<float> values;
+    for (const auto& target : prim.get("targets")->arrVal) {
+        auto& shape = mesh.morphTargets.emplace_back();
+        const auto readDeltas = [&](const char* attribute, std::vector<std::array<float, 3>>& deltas) {
+            if (!target.get(attribute)) return true;
+            const int index = target.getInt(attribute);
+            const auto* acc = ctx.accessor(index);
+            // A target can be all-zero for this primitive. A glTF accessor
+            // without a bufferView or sparse overrides represents those zeros.
+            if (acc && acc->bufferView < 0 && !acc->sparse)
+                return acc->byteOffset == 0 && acc->componentType == kCompFloat && !acc->normalized &&
+                       acc->numComponents == 3 && acc->count == mesh.vertices.size();
+            if (!readAnimationValues(ctx, index, 3, mesh.vertices.size(), false, budget, values))
+                return false;
+            deltas.resize(mesh.vertices.size());
+            for (size_t i = 0; i < deltas.size(); ++i)
+                std::copy_n(values.data() + 3 * i, 3, deltas[i].begin());
+            return true;
+        };
+        if (!readDeltas("POSITION", shape.positions) || !readDeltas("NORMAL", shape.normals)) return false;
+    }
+    return true;
 }
 
 void collectMeshNodes(const JsonValue& root, const GltfContext& ctx, std::vector<int>& outNodes) {
@@ -1346,16 +1608,22 @@ void collectMeshNodes(const JsonValue& root, const GltfContext& ctx, std::vector
     }
 }
 
-void computeBoundsAndNormalization(GlbModel& model) {
+void computeBoundsAndNormalization(GlbModel& model, const GltfContext& ctx) {
+    std::array<const Mat4*, kMaxSkinJoints> rigid{};
+    for (const auto& node : ctx.nodes()) {
+        if (node.rigidBone >= 0) rigid[node.rigidBone] = &node.worldMat;
+    }
     bool hasAny = false;
     float bmin[3]{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
     float bmax[3]{std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest()};
     for (const auto& sm : model.submeshes) {
         for (const auto& v : sm.vertices) {
             hasAny = true;
-            bmin[0] = std::min(bmin[0], v.px); bmax[0] = std::max(bmax[0], v.px);
-            bmin[1] = std::min(bmin[1], v.py); bmax[1] = std::max(bmax[1], v.py);
-            bmin[2] = std::min(bmin[2], v.pz); bmax[2] = std::max(bmax[2], v.pz);
+            float x = v.px, y = v.py, z = v.pz;
+            if (v.w[0] > 0 && rigid[v.j[0]]) transformPoint(*rigid[v.j[0]], x, y, z);
+            bmin[0] = std::min(bmin[0], x); bmax[0] = std::max(bmax[0], x);
+            bmin[1] = std::min(bmin[1], y); bmax[1] = std::max(bmax[1], y);
+            bmin[2] = std::min(bmin[2], z); bmax[2] = std::max(bmax[2], z);
         }
     }
     if (!hasAny) return;
@@ -1367,6 +1635,103 @@ void computeBoundsAndNormalization(GlbModel& model) {
     model.centerOffsetX = -0.5f * (bmin[0] + bmax[0]);
     model.centerOffsetZ = -0.5f * (bmin[2] + bmax[2]);
 }
+
+// ---------- Authored animation sampling ----------
+
+bool slerpQuaternion(const float* a, const float* b, float u, float* out) {
+    float dot = 0.0f;
+    for (int k = 0; k < 4; ++k) dot += a[k] * b[k];
+    const float sign = dot < 0.0f ? -1.0f : 1.0f;
+    const float cosine = std::abs(dot);
+    float wa = 1.0f - u, wb = u;
+    if (cosine < 0.9995f) {
+        const float theta = std::acos(cosine);
+        const float invSin = 1.0f / std::sin(theta);
+        wa = std::sin(wa * theta) * invSin;
+        wb = std::sin(wb * theta) * invSin;
+    }
+    for (int k = 0; k < 4; ++k) out[k] = a[k] * wa + sign * b[k] * wb;
+    return normalizeQuaternion(out);
+}
+
+bool sampleChannel(const GlbAnimationChannel& ch, float time, size_t width, float* dst) {
+    const auto& times = ch.times;
+    const bool cubic = ch.interpolation == GlbInterpolation::CubicSpline;
+    const bool rotation = ch.path == GlbAnimationPath::Rotation;
+    const size_t stride = width * (cubic ? 3u : 1u);
+    if (width == 0 || times.empty() || ch.values.size() != stride * times.size()) return false;
+    const auto hi = std::upper_bound(times.begin(), times.end(), time);
+    const size_t lo = hi == times.begin() ? 0 : static_cast<size_t>(hi - times.begin() - 1);
+    const float* a = ch.values.data() + lo * stride + (cubic ? width : 0);
+    if (hi == times.begin() || hi == times.end() || ch.interpolation == GlbInterpolation::Step) {
+        std::copy_n(a, width, dst);
+    } else {
+        const float dt = *hi - times[lo];
+        const float u = (time - times[lo]) / dt;
+        const float* b = a + stride;
+        if (cubic) {
+            // glTF tangents are derivatives per second, even for quaternions.
+            const float u2 = u * u, u3 = u2 * u;
+            const float h00 = 2 * u3 - 3 * u2 + 1;
+            const float h10 = (u3 - 2 * u2 + u) * dt;
+            const float h01 = 3 * u2 - 2 * u3;
+            const float h11 = (u3 - u2) * dt;
+            const float* outTangent = a + width;
+            const float* inTangent = b - width;
+            for (size_t i = 0; i < width; ++i)
+                dst[i] = h00 * a[i] + h10 * outTangent[i] + h01 * b[i] + h11 * inTangent[i];
+        } else if (rotation) {
+            return slerpQuaternion(a, b, u, dst);
+        } else {
+            for (size_t i = 0; i < width; ++i) dst[i] = std::lerp(a[i], b[i], u);
+        }
+    }
+    return rotation ? normalizeQuaternion(dst)
+                    : std::all_of(dst, dst + width, [](float x) { return std::isfinite(x); });
+}
+
+struct LocalPose {
+    std::array<float, 3> t;
+    std::array<float, 4> q;
+    std::array<float, 3> s;
+    bool changed = false;
+};
+
+struct ClipCursor {
+    const GlbAnimation* clip = nullptr;
+    float time = 0.0f;
+    size_t next = 0;
+
+    bool start(const GlbModel& model, size_t index, float seconds, bool loop) {
+        if (index >= model.animations.size() || !std::isfinite(seconds)) return false;
+        clip = &model.animations[index];
+        const float duration = clip->durationSec;
+        if (!std::isfinite(duration) || duration < 0 || clip->channels.empty()) return false;
+        if (loop && duration > 0) {
+            time = std::fmod(seconds, duration);
+            if (time < 0) time += duration;
+        } else time = std::clamp(seconds, 0.0f, duration);
+        return true;
+    }
+
+    bool sample(const GlbAnimationNode& node, LocalPose& pose, float* weights) {
+        while (next < clip->channels.size() && clip->channels[next].nodeIndex == node.nodeIndex) {
+            const auto& ch = clip->channels[next++];
+            if (ch.path == GlbAnimationPath::Weights) {
+                if (weights && !sampleChannel(ch, time, node.morphWeightCount, weights)) return false;
+                continue;
+            }
+            pose.changed = true;
+            if (ch.path == GlbAnimationPath::Rotation) {
+                if (!sampleChannel(ch, time, 4, pose.q.data())) return false;
+            } else {
+                auto& vector = ch.path == GlbAnimationPath::Scale ? pose.s : pose.t;
+                if (!sampleChannel(ch, time, 3, vector.data())) return false;
+            }
+        }
+        return true;
+    }
+};
 
 // ---------- Procedural Test GLB Builder ----------
 
@@ -1402,6 +1767,66 @@ void padBuffer4(std::vector<uint8_t>& buf, uint8_t padByte) {
 }
 
 } // namespace
+
+bool sampleGlbAnimation(const GlbModel& model, size_t clipIndex, float timeSec, bool loop,
+                        std::array<float, 64 * 16>& outBones, uint32_t& outCount,
+                        std::vector<float>* outWeights, const GlbBlendFrom* blendFrom) {
+    ClipCursor current, previous;
+    if (model.animationNodes.empty() || model.bones.size() > kMaxSkinJoints ||
+        !current.start(model, clipIndex, timeSec, loop)) return false;
+    if (blendFrom && (!std::isfinite(blendFrom->weight) ||
+        !previous.start(model, blendFrom->clipIndex, blendFrom->timeSec, blendFrom->loop))) return false;
+    const float blend = blendFrom ? std::clamp(blendFrom->weight, 0.0f, 1.0f) : 0.0f;
+    if (outWeights) *outWeights = model.defaultWeights;
+    outCount = static_cast<uint32_t>(model.bones.size());
+    const auto identity = mat4Identity();
+    for (size_t i = 0; i < kMaxSkinJoints; ++i)
+        std::copy(identity.begin(), identity.end(), outBones.data() + 16 * i);
+
+    // DFS order lets the stack of parent transforms double as reusable scratch
+    // for siblings. No scene-tree allocation or inverse bind lookup per vertex.
+    std::array<Mat4, kMaxJsonDepth + 1> globals;
+    std::array<float, kMaxMorphTargets> oldWeights;
+    size_t nextDepth = 0;
+    for (const auto& node : model.animationNodes) {
+        if (node.depth > kMaxJsonDepth || node.depth > nextDepth) return false;
+        nextDepth = node.depth + 1;
+        const size_t count = node.morphWeightCount, offset = node.morphWeightOffset;
+        if (count > kMaxMorphTargets || offset > model.defaultWeights.size() ||
+            count > model.defaultWeights.size() - offset) return false;
+        float* weights = outWeights && count ? outWeights->data() + offset : nullptr;
+        LocalPose pose{node.translation, node.rotation, node.scale};
+        if (!current.sample(node, pose, weights)) return false;
+        if (blend > 0.0f) {
+            LocalPose old{node.translation, node.rotation, node.scale};
+            if (weights) std::copy_n(model.defaultWeights.data() + offset, count, oldWeights.data());
+            if (!previous.sample(node, old, weights ? oldWeights.data() : nullptr)) return false;
+            if (old.changed || pose.changed) {
+                pose.changed = true;
+                for (int k = 0; k < 3; ++k) {
+                    pose.t[k] = std::lerp(pose.t[k], old.t[k], blend);
+                    pose.s[k] = std::lerp(pose.s[k], old.s[k], blend);
+                }
+                if (!slerpQuaternion(pose.q.data(), old.q.data(), blend, pose.q.data())) return false;
+            }
+            if (weights) {
+                for (size_t i = 0; i < count; ++i) weights[i] = std::lerp(weights[i], oldWeights[i], blend);
+            }
+        }
+        const Mat4 local = pose.changed ? mat4FromTRS(pose.t.data(), pose.q.data(), pose.s.data()) : node.localMatrix;
+        Mat4& world = globals[node.depth];
+        world = node.depth ? mat4Mul(globals[node.depth - 1], local) : local;
+        for (int id : {node.boneIndex, node.rigidBoneIndex}) {
+            if (id < 0) continue;
+            if (static_cast<size_t>(id) >= model.bones.size()) return false;
+            const Mat4 skin = mat4Mul(world, model.bones[id].inverseBind);
+            if (!std::all_of(skin.begin(), skin.end(), [](float x) { return std::isfinite(x); })) return false;
+            std::copy(skin.begin(), skin.end(), outBones.data() + 16 * id);
+        }
+    }
+    return current.next == current.clip->channels.size() &&
+           (blend == 0.0f || previous.next == previous.clip->channels.size());
+}
 
 bool loadGlbFromMemory(const uint8_t* data, size_t size, const PngDecodeFn& decodeFn,
                        GlbModel& outModel, std::string* outError) {
@@ -1463,7 +1888,10 @@ bool loadGlbFromMemory(const uint8_t* data, size_t size, const PngDecodeFn& deco
     }
 
     GltfContext ctx(root, binPtr, binLen);
-    ctx.parseTables();
+    if (!ctx.parseTables()) {
+        setErr(outError, "Invalid, cyclic or excessively deep glTF node hierarchy");
+        return false;
+    }
 
     if (const auto* scenes = root.get("scenes"); scenes && scenes->isArray()) {
         const int sIdx = root.getInt("scene", 0);
@@ -1473,16 +1901,29 @@ bool loadGlbFromMemory(const uint8_t* data, size_t size, const PngDecodeFn& deco
     }
 
     loadTextures(root, ctx, decodeFn, outModel.textures);
-    loadMaterials(root, outModel.materials);
+    loadMaterials(root, outModel.textures, outModel.materials);
 
     std::unordered_map<int, int> nodeToBone;
-    buildSkeleton(ctx, outModel, nodeToBone);
+    if (!buildSkeleton(ctx, outModel, nodeToBone)) {
+        setErr(outError, "Invalid glTF skin joints or inverse bind matrices");
+        return false;
+    }
     populateHumanoidFromVrm(root, nodeToBone, outModel.humanoid);
     populateHumanoidByHeuristics(outModel.bones, outModel.humanoid);
 
     const auto* jMeshes = root.get("meshes");
     std::vector<int> meshNodes;
     collectMeshNodes(root, ctx, meshNodes);
+    size_t animationBudget = kMaxAnimationFloats;
+    if (!prepareMorphWeights(root, ctx, meshNodes, outModel) ||
+        !loadAnimations(root, ctx, outModel, animationBudget)) {
+        setErr(outError, "Invalid or oversized glTF animation or morph weights");
+        return false;
+    }
+    if (!prepareAnimationNodes(ctx, meshNodes, nodeToBone, outModel)) {
+        setErr(outError, "Animated meshes exceed the 64-matrix palette");
+        return false;
+    }
     if (jMeshes && jMeshes->isArray()) {
         for (int nodeIdx : meshNodes) {
             const GltfNode& node = ctx.nodes()[static_cast<size_t>(nodeIdx)];
@@ -1491,7 +1932,13 @@ bool loadGlbFromMemory(const uint8_t* data, size_t size, const PngDecodeFn& deco
             const auto* prims = meshObj.get("primitives");
             if (!prims || !prims->isArray()) continue;
             for (const auto& prim : prims->arrVal) {
+                const size_t before = outModel.submeshes.size();
                 extractPrimitive(prim, ctx, node, nodeToBone, outModel);
+                if (outModel.submeshes.size() > before &&
+                    !loadMorphTargets(prim, ctx, node, outModel.submeshes.back(), animationBudget)) {
+                    setErr(outError, "Invalid or oversized glTF morph target");
+                    return false;
+                }
             }
         }
     }
@@ -1500,7 +1947,7 @@ bool loadGlbFromMemory(const uint8_t* data, size_t size, const PngDecodeFn& deco
         setErr(outError, "GLB contains no valid triangle primitives");
         return false;
     }
-    computeBoundsAndNormalization(outModel);
+    computeBoundsAndNormalization(outModel, ctx);
     return true;
 }
 

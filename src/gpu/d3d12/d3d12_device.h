@@ -175,7 +175,8 @@ public:
                           const D3D12_CPU_DESCRIPTOR_HANDLE* dsv,
                           const GpuFrameScene& scene);
     void recordCanvasBlit(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
-                          int viewW, int viewH, const CachedTex& tex, float globalAlpha);
+                          int viewW, int viewH, const CachedTex& tex, float globalAlpha,
+                          bool clearTarget = true);
     bool recordImGuiDraws(const ImGuiDrawParams& params);
 
     ID3D12PipelineState* psoUi() const { return psoUi_.Get(); }
@@ -209,6 +210,7 @@ private:
     void drawMeshes3DPass(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
                           const D3D12_CPU_DESCRIPTOR_HANDLE& dsv, float globalAlpha,
                           const std::vector<GpuMesh3DCmd>& meshes);
+    bool ensureMeshTarget(int width, int height);
 
     GpuDlls dlls_;
     ComPtr<IDXGIFactory4> factory_;
@@ -249,6 +251,9 @@ private:
 
     std::unordered_map<uint64_t, CachedTex> textures_;
     std::unordered_map<uint64_t, CachedMesh3D> meshes3D_;
+    CachedTex meshTarget_;
+    ComPtr<ID3D12Resource> meshDepth_;
+    ComPtr<ID3D12DescriptorHeap> meshRtvHeap_, meshDsvHeap_;
     uint32_t whiteTexSlot_ = 0;
     uint64_t nextPrivateTexKey_ = kPrivateTexKeyBase + 1ULL;
     std::string adapterName_;

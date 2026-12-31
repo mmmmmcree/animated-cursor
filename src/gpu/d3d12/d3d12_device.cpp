@@ -1024,18 +1024,17 @@ void D3D12GpuDevice::drawMeshes3DPass(ID3D12GraphicsCommandList* cmd, D3D12_CPU_
             D3D12_INDEX_BUFFER_VIEW ibv{};
             if (!resolveMesh3DViews(sm, cmd, vbv, ibv)) continue;
 
-            uint32_t srvSlot = whiteTexSlot_;
-            float hasTex = 0.0f;
-            if (sm.baseColorTexId != 0) {
-                CachedTex* tex = (sm.texRgba && sm.texW > 0 && sm.texH > 0)
-                                     ? ensureTexture(sm.baseColorTexId, sm.texW, sm.texH, DXGI_FORMAT_B8G8R8A8_UNORM,
-                                                     sm.texRgba, static_cast<size_t>(sm.texW) * 4, false, cmd)
-                                     : findTexture(sm.baseColorTexId);
-                if (tex) {
-                    srvSlot = tex->srvSlot;
-                    hasTex = 1.0f;
-                }
-            }
+            auto resolveTexture = [&](uint64_t id, const uint8_t* data, int w, int h, uint32_t& slot) {
+                if (id == 0) return 0.0f;
+                const CachedTex* tex = data && w > 0 && h > 0
+                    ? ensureTexture(id, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, data,
+                                    static_cast<size_t>(w) * 4, false, cmd)
+                    : findTexture(id);
+                if (!tex) return 0.0f;
+                slot = tex->srvSlot;
+                return 1.0f;
+            };
+            uint32_t srvSlot = whiteTexSlot_, maskSlot = whiteTexSlot_;
 
             Mesh3DFrameCb baseCb{};
             std::memcpy(baseCb.viewProj, mc.viewProj.data(), sizeof(baseCb.viewProj));
@@ -1053,11 +1052,17 @@ void D3D12GpuDevice::drawMeshes3DPass(ID3D12GraphicsCommandList* cmd, D3D12_CPU_
             baseCb.metallicHint = sm.metallicHint;
             baseCb.globalAlpha = effGlobalAlpha;
             baseCb.alphaMask = sm.alphaMask ? 1.0f : 0.0f;
-            baseCb.hasTex = hasTex;
+            baseCb.hasTex = resolveTexture(sm.baseColorTexId, sm.texRgba, sm.texW, sm.texH, srvSlot);
+            baseCb.toonMaterial = static_cast<float>(sm.toonMaterial);
+            baseCb.alphaCutoff = sm.alphaCutoff;
+            baseCb.hasFaceSdf = resolveTexture(sm.faceSdfTexId, sm.faceSdfPixels, sm.faceSdfW, sm.faceSdfH, maskSlot);
+            baseCb.faceSdfThreshold = sm.faceSdfThreshold;
+            baseCb.faceSdfMirrorU = sm.faceSdfMirrorU ? 1.0f : 0.0f;
 
             cmd->IASetVertexBuffers(0, 1, &vbv);
             cmd->IASetIndexBuffer(&ibv);
             cmd->SetGraphicsRootDescriptorTable(2, srvGpuHandle(srvSlot));
+            cmd->SetGraphicsRootDescriptorTable(3, srvGpuHandle(maskSlot));
 
             if (baseCb.outlineWidth > 1e-5f) {
                 UploadSlice olSlice = allocUpload(sizeof(Mesh3DFrameCb), 256);
@@ -1081,6 +1086,53 @@ void D3D12GpuDevice::drawMeshes3DPass(ID3D12GraphicsCommandList* cmd, D3D12_CPU_
     }
 
     cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+}
+
+// The tiny mesh layer gets four subpixel samples. Reuse the scratch resources
+// across frames and retire them on the command queue when DPI or scale changes.
+bool D3D12GpuDevice::ensureMeshTarget(int width, int height) {
+    if (meshTarget_.res && meshTarget_.width == width && meshTarget_.height == height) return true;
+    if (!meshRtvHeap_) {
+        const D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+        if (FAILED(device_->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&meshRtvHeap_)))) return false;
+    }
+    D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    rd.Width = width;
+    rd.Height = height;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_CLEAR_VALUE clear{};
+    clear.Format = rd.Format;
+    CachedTex color{};
+    color.width = width;
+    color.height = height;
+    const HRESULT hr = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &rd,
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, IID_PPV_ARGS(&color.res));
+    if (FAILED(hr)) { checkDeviceLost(hr); return false; }
+    color.srvSlot = allocSrvSlot();
+    if (color.srvSlot >= kMaxSrvDescriptors) return false;
+    ComPtr<ID3D12Resource> depth;
+    int depthW = 0, depthH = 0;
+    if (!createOrResizeDepthBuffer(width, height, depth, meshDsvHeap_, depthW, depthH)) {
+        freeSrvs_.push_back(color.srvSlot);
+        return false;
+    }
+    device_->CreateRenderTargetView(color.res.Get(), nullptr, meshRtvHeap_->GetCPUDescriptorHandleForHeapStart());
+    device_->CreateShaderResourceView(color.res.Get(), nullptr, srvCpuHandle(color.srvSlot));
+    if (meshTarget_.res) {
+        const uint64_t retireFence = nextFenceValue();
+        retireSrvSlot(meshTarget_.srvSlot, retireFence);
+        retireResource(std::move(meshTarget_.res), retireFence);
+        retireResource(std::move(meshDepth_), retireFence);
+    }
+    meshTarget_ = std::move(color);
+    meshDepth_ = std::move(depth);
+    return true;
 }
 
 void D3D12GpuDevice::recordSceneDraws(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
@@ -1199,7 +1251,26 @@ void D3D12GpuDevice::recordSceneDraws(ID3D12GraphicsCommandList* cmd, D3D12_CPU_
 
     // 5. 3D skinned meshes (outline + anime cel toon)
     if (!scene.meshes3D.empty() && dsv != nullptr) {
-        drawMeshes3DPass(cmd, rtv, *dsv, gAlpha, scene.meshes3D);
+        if (supersampleMesh(scene.widthPx, scene.heightPx) &&
+            ensureMeshTarget(2 * scene.widthPx, 2 * scene.heightPx)) {
+            const auto target = meshRtvHeap_->GetCPUDescriptorHandleForHeapStart();
+            const auto depth = meshDsvHeap_->GetCPUDescriptorHandleForHeapStart();
+            D3D12_VIEWPORT large{0, 0, 2 * w, 2 * h, 0, 1};
+            D3D12_RECT bounds{0, 0, meshTarget_.width, meshTarget_.height};
+            transition(cmd, meshTarget_.res.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                       D3D12_RESOURCE_STATE_RENDER_TARGET);
+            cmd->RSSetViewports(1, &large);
+            cmd->RSSetScissorRects(1, &bounds);
+            cmd->ClearRenderTargetView(target, clearColor, 0, nullptr);
+            drawMeshes3DPass(cmd, target, depth, 1.0f, scene.meshes3D);
+            transition(cmd, meshTarget_.res.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            // Bilinear filtering at pixel centers averages the four premultiplied
+            // samples and composites over the existing shadows, without readback.
+            recordCanvasBlit(cmd, rtv, scene.widthPx, scene.heightPx, meshTarget_, gAlpha, false);
+        } else {
+            drawMeshes3DPass(cmd, rtv, *dsv, gAlpha, scene.meshes3D);
+        }
     }
 
     // 6. Particles
@@ -1220,14 +1291,14 @@ void D3D12GpuDevice::recordSceneDraws(ID3D12GraphicsCommandList* cmd, D3D12_CPU_
 }
 
 void D3D12GpuDevice::recordCanvasBlit(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
-                                      int viewW, int viewH, const CachedTex& tex, float globalAlpha) {
+                                      int viewW, int viewH, const CachedTex& tex, float globalAlpha, bool clearTarget) {
     D3D12_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(viewW), static_cast<float>(viewH), 0.0f, 1.0f};
     D3D12_RECT scissor{0, 0, viewW, viewH};
     cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     cmd->RSSetViewports(1, &vp);
     cmd->RSSetScissorRects(1, &scissor);
     const float clearColor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    cmd->ClearRenderTargetView(rtv, clearColor, 0, nullptr);
+    if (clearTarget) cmd->ClearRenderTargetView(rtv, clearColor, 0, nullptr);
 
     UploadSlice cbSlice = allocUpload(sizeof(BlitUiCb), 256);
     UploadSlice vbSlice = allocUpload(sizeof(ImDrawVert) * 6, 16);

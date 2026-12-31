@@ -6,6 +6,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
+#include <string_view>
 
 namespace ac {
 
@@ -110,23 +112,203 @@ inline std::string sanitizeThemeId(const std::filesystem::path& p) {
     return out;
 }
 
-inline float sampleTexBgraAsStraightRgba(const GlbTexture& tex, float u, float v,
-                                         float& r, float& g, float& b) {
-    if (tex.width <= 0 || tex.height <= 0 || tex.pbgra.empty()) {
-        r = g = b = 1.0f;
-        return 1.0f;
+// Classify once, treating separators, Blender suffixes and camel-case boundaries
+// as words ("Chair" must not match "Hair", "Surface" must not match "Face").
+gpu::ToonMaterial classifyMaterial(const GlbMaterial& material) {
+    using enum gpu::ToonMaterial;
+    if (material.faceSdfTexture >= 0) return Skin;
+    std::string words = " ";
+    bool lower = false;
+    for (unsigned char c : material.name) {
+        if (c >= 128) {
+            words.push_back(static_cast<char>(c));
+        } else if (std::isalpha(c)) {
+            if (lower && std::isupper(c)) words += ' ';
+            words.push_back(static_cast<char>(std::tolower(c)));
+        } else {
+            words += ' ';
+        }
+        lower = c >= 'a' && c <= 'z';
     }
-    float cu = clampf(u - std::floor(u), 0.0f, 0.9999f);
-    float cv = clampf(v - std::floor(v), 0.0f, 0.9999f);
-    int tx = std::clamp(static_cast<int>(cu * tex.width), 0, tex.width - 1);
-    int ty = std::clamp(static_cast<int>(cv * tex.height), 0, tex.height - 1);
-    const uint8_t* px = tex.pbgra.data() + (static_cast<size_t>(ty) * tex.width + tx) * 4;
-    float a = px[3] * (1.0f / 255.0f);
-    float invA = (a > 0.01f) ? (1.0f / a) : 0.0f;
-    b = clampf(px[0] * (1.0f / 255.0f) * invA, 0.0f, 1.0f);
-    g = clampf(px[1] * (1.0f / 255.0f) * invA, 0.0f, 1.0f);
-    r = clampf(px[2] * (1.0f / 255.0f) * invA, 0.0f, 1.0f);
-    return a;
+    words += ' ';
+    auto has = [&](std::initializer_list<std::string_view> names) {
+        return std::any_of(names.begin(), names.end(), [&](auto name) {
+            return words.find(name) != std::string::npos;
+        });
+    };
+    if (has({" metal ", " steel ", " silver ", " gold ", "金属", "金屬"})) return Metal;
+    if (has({" eye ", " eyes ", " iris ", " pupil ", " cornea ", "瞳", "眼球", "眼睛"})) return Eye;
+    if (has({" hair ", " bangs ", " fringe ", " ponytail ", "头发", "頭髮", "刘海", "髪"})) return Hair;
+    if (has({" skin ", " face ", " complexion ", "皮肤", "皮膚", "肌", "面部", "脸", "臉", "顔"})) return Skin;
+    if (has({" cloth ", " clothes ", " fabric ", " dress ", " skirt ", " shirt ", " ribbon ",
+              " cotton ", " silk ", " jacket ", "布料", "裙", "衣", "服"})) return Cloth;
+    return material.metallicHint > 0.35f ? Metal : Generic;
+}
+
+// D3D12 samples the premultiplied texture with a linear clamp sampler.
+ColorF sampleMeshTexture(const uint8_t* pixels, int w, int h, Vec2 uv) {
+    if (!pixels || w <= 0 || h <= 0) return {};
+    const float x = clampf(uv.x * w - 0.5f, 0.0f, float(w - 1));
+    const float y = clampf(uv.y * h - 0.5f, 0.0f, float(h - 1));
+    const int x0 = int(x), y0 = int(y);
+    const int dx = x0 + 1 < w ? 4 : 0;
+    const uint8_t* top = pixels + (size_t(y0) * w + x0) * 4;
+    const uint8_t* bottom = y0 + 1 < h ? top + size_t(w) * 4 : top;
+    auto sample = [&](int c) {
+        return lerpf(lerpf(top[c], top[c + dx], x - x0),
+                     lerpf(bottom[c], bottom[c + dx], x - x0), y - y0);
+    };
+    return {sample(2) / 255.0f, sample(1) / 255.0f, sample(0) / 255.0f, sample(3) / 255.0f};
+}
+
+// Keep the light bands and highlights in sync with kMesh3DToonPs.
+struct ToonLighting {
+    Vec3 light, view, halfDir, rim, cameraUp, modelUp;
+
+    Vec3 shade(Vec3 base, Vec3 n, const gpu::GpuMesh3DSubmesh& sm, float metallic, Vec2 uv) const {
+        using enum gpu::ToonMaterial;
+        const auto role = sm.toonMaterial;
+        const float ndl = dot3(n, light);
+        const float ndh = dot3(n, halfDir);
+        const float ndv = dot3(n, view);
+        const float edge = 1.0f - clampf(std::abs(ndv), 0.0f, 1.0f);
+        const float fresnel = edge * edge * edge;
+        const Vec3 white{1, 1, 1};
+        if (role == Skin) {
+            // Wide, warm penumbra keeps fine facial features readable.
+            float wrap = smoothstep(-0.54f, 0.24f, ndl);
+            if (sm.faceSdfPixels) {
+                if (sm.faceSdfMirrorU) uv.x = 1.0f - uv.x;
+                const float mask = sampleMeshTexture(sm.faceSdfPixels, sm.faceSdfW, sm.faceSdfH, uv).r;
+                wrap = smoothstep(-0.03f, 0.03f, mask - lerpf(-0.03f, 1.03f, sm.faceSdfThreshold));
+            }
+            const Vec3 shadow{base.x * 0.92f, base.y * 0.78f, base.z * 0.80f};
+            return lerp3(shadow, base * 1.02f, wrap) + rim * (0.07f * fresnel);
+        }
+        if (role == Eye) {
+            const float glint = smoothstep(0.982f, 0.999f, ndh);
+            return base * (0.92f + 0.12f * smoothstep(-0.30f, 0.62f, ndl))
+                 + white * (0.58f * glint) + rim * (0.09f * fresnel);
+        }
+        if (role == Cloth) {
+            const float mid = smoothstep(-0.22f, 0.02f, ndl);
+            const float key = smoothstep(0.48f, 0.65f, ndl);
+            const Vec3 shadow{base.x * 0.61f, base.y * 0.64f, base.z * 0.73f};
+            return lerp3(shadow, base * 0.86f, mid) + base * (0.16f * key) + rim * (0.10f * fresnel);
+        }
+        if (role == Metal || (role == Generic && metallic > 0.35f)) {
+            // Analytic studio reflection from the camera-space reflection vector.
+            const float ry = 2.0f * ndv * dot3(n, cameraUp);
+            const float sky = smoothstep(-0.19f, 0.04f, ry);
+            const float strip = 1.0f - smoothstep(0.04f, 0.26f, std::abs(ry - 0.26f));
+            const float broad = smoothstep(0.50f, 0.91f, ndh);
+            const float strength = std::max(0.62f, metallic);
+            const Vec3 reflected = base * (0.51f + 0.34f * sky + 0.09f * broad)
+                                 + white * (0.32f * strip + 0.14f * broad) + rim * (0.32f * edge * edge);
+            return lerp3(base, reflected, strength);
+        }
+        const float cel = smoothstep(-0.08f, 0.08f, ndl);
+        const Vec3 shadow{base.x * 0.68f, base.y * 0.70f, base.z * 0.78f};
+        const Vec3 lit = lerp3(shadow, base * 1.04f, cel);
+        if (role == Hair) {
+            // Project model up onto the surface for a strand direction even on
+            // meshes without tangents. Fade out before the pole becomes singular.
+            const Vec3 t = modelUp - n * dot3(modelUp, n);
+            const float th = dot3(t, halfDir);
+            const float tt = dot3(t, t);
+            const float band = 1.0f - smoothstep(0.002f, 0.052f, th * th / std::max(0.01f, tt));
+            const float shine = band * smoothstep(0.02f, 0.16f, tt) * smoothstep(0.30f, 0.84f, ndh);
+            return lit + lerp3(base, rim, 0.65f) * (0.31f * shine) + rim * (0.19f * fresnel);
+        }
+        const float sheen = smoothstep(0.86f, 0.93f, ndh) * 0.18f;
+        return lit + rim * (0.28f * fresnel) + lerp3(white, rim, 0.4f) * sheen;
+    }
+};
+
+struct CpuMeshVertex {
+    Vec3 screen, outline, normal;
+    Vec2 uv;
+};
+
+CpuMeshVertex projectVertex(const gpu::GpuVertex3D& v, const gpu::GpuMesh3DCmd& cmd,
+                            float width, float height, float outlineWidth) {
+    Vec3 p{v.px, v.py, v.pz}, n{v.nx, v.ny, v.nz};
+    const float sum = v.w[0] + v.w[1] + v.w[2] + v.w[3];
+    if (sum > 1e-5f) {
+        Mat4 skin{};
+        for (int i = 0; i < 4; ++i) {
+            if (v.w[i] == 0.0f) continue;
+            const float weight = v.w[i] / sum;
+            const float* joint = cmd.boneMatrices.data() + 16 * std::min<int>(63, v.j[i]);
+            for (int k = 0; k < 16; ++k) skin[k] += weight * joint[k];
+        }
+        p = mat4TransformPoint(skin, p);
+        n = mat4TransformDir(skin, n);
+    }
+    const Vec3 world = mat4TransformPoint(cmd.model, p);
+    n = norm3(mat4TransformDir(cmd.model, n), {0, 1, 0});
+    auto project = [&](Vec3 pos) -> Vec3 {
+        const Vec3 clip = mat4TransformPoint(cmd.viewProj, pos);
+        return {(1.0f + clip.x) * width * 0.5f, (1.0f - clip.y) * height * 0.5f, clip.z};
+    };
+    return {project(world), project(world + n * outlineWidth), n, {v.u, v.v}};
+}
+
+void rasterizeTriangle(Canvas2D& canvas, std::vector<float>& depth,
+                       const CpuMeshVertex& a, const CpuMeshVertex& b, const CpuMeshVertex& c,
+                       const gpu::GpuMesh3DSubmesh& sm, const ToonLighting& lighting,
+                       float globalAlpha, bool outline) {
+    const int width = canvas.width(), height = canvas.height();
+    const float metallic = clampf(sm.metallicHint, 0.0f, 1.0f);
+    const Vec3 p = outline ? a.outline : a.screen;
+    const Vec3 q = outline ? b.outline : b.screen;
+    const Vec3 r = outline ? c.outline : c.screen;
+    const Vec3 u = q - p, v = r - p;
+    const float area = u.x * v.y - u.y * v.x;
+    const bool front = area < 0.0f; // CCW in glTF, screen Y increases downwards.
+    if (std::abs(area) < 1e-8f || !std::isfinite(area)) return;
+    if (outline ? front : (!front && !sm.doubleSided)) return;
+
+    const int x0 = int(clampf(std::min({p.x, q.x, r.x}), 0.0f, float(width)));
+    const int y0 = int(clampf(std::min({p.y, q.y, r.y}), 0.0f, float(height)));
+    const int x1 = int(clampf(std::max({p.x, q.x, r.x}), -1.0f, float(width - 1)));
+    const int y1 = int(clampf(std::max({p.y, q.y, r.y}), -1.0f, float(height - 1)));
+    const float inv = 1.0f / area;
+    for (int y = y0; y <= y1; ++y) {
+        for (int x = x0; x <= x1; ++x) {
+            const float dx = x + 0.5f - p.x, dy = y + 0.5f - p.y;
+            const float wb = (dx * v.y - dy * v.x) * inv;
+            const float wc = (u.x * dy - u.y * dx) * inv;
+            const float wa = 1.0f - wb - wc;
+            if (std::min({wa, wb, wc}) < -1e-6f) continue;
+            const float z = p.z + u.z * wb + v.z * wc;
+            const size_t pixel = size_t(y) * width + x;
+            if (!(z >= 0.0f && z <= depth[pixel])) continue;
+
+            const Vec2 uv = a.uv * wa + b.uv * wb + c.uv * wc;
+            const ColorF tex = sampleMeshTexture(sm.texRgba, sm.texW, sm.texH, uv);
+            const float alpha = tex.a * sm.baseColor[3];
+            const float opacity = clampf(alpha * globalAlpha, 0.0f, 1.0f);
+            if ((sm.alphaMask && alpha < sm.alphaCutoff) || opacity <= 0.002f) continue;
+            depth[pixel] = z;
+            const Vec3 base = Vec3{tex.r * sm.baseColor[0], tex.g * sm.baseColor[1], tex.b * sm.baseColor[2]} / tex.a;
+            Vec3 rgb;
+            if (outline) {
+                rgb = lerp3({0.10f, 0.08f, 0.13f}, base * 0.28f, 0.45f);
+            } else {
+                const Vec3 n = norm3(a.normal * wa + b.normal * wb + c.normal * wc, {0, 1, 0});
+                rgb = lighting.shade(base, front ? n : n * -1.0f, sm, metallic, uv);
+            }
+            uint8_t* dst = canvas.data() + pixel * 4;
+            auto blend = [&](float src, uint8_t old) {
+                return uint8_t(lerpf(float(old), clampf(src, 0.0f, 1.0f) * 255.0f, opacity) + 0.5f);
+            };
+            dst[0] = blend(rgb.z, dst[0]);
+            dst[1] = blend(rgb.y, dst[1]);
+            dst[2] = blend(rgb.x, dst[2]);
+            dst[3] = blend(1.0f, dst[3]);
+        }
+    }
 }
 
 } // namespace
@@ -150,7 +332,7 @@ bool Model3DTheme::probeModelFile(const std::filesystem::path& path, ThemeMetada
     outMeta = {};
     outMeta.id = sanitizeThemeId(path);
     outMeta.displayName = "3D · " + path.stem().string();
-    outMeta.description = "自定义 .glb / .vrm 3D 卡通模型桌宠（D3D12 硬件蒙皮 Toon 渲染 + 全 360° 骨架动作）";
+    outMeta.description = "GLB / VRM 模型，支持内置动作、表情和分材质卡通渲染。";
     outMeta.variants = {ThemeVariantInfo{"3D 卡通模型"}};
     outMeta.accentColor = ColorF::fromHex(0x6CD4FF);
     return true;
@@ -160,7 +342,9 @@ ThemeMetadata Model3DTheme::metadata() const {
     ThemeMetadata m;
     m.id = id_;
     m.displayName = displayName_;
-    m.description = "真 3D 骨骼蒙皮卡通桌宠（D3D12 Toon 着色器 + 反面外扩描边 + 全 360° 小猫级动作与锁地惯性）";
+    m.description = loaded_ && !model_.animations.empty()
+        ? "已加载 " + std::to_string(model_.animations.size()) + " 个动画片段。根据指针状态切换动作。"
+        : "3D 骨骼模型，使用程序生成的动作和分材质卡通渲染。";
     m.variants = {ThemeVariantInfo{"3D 卡通模型"}};
     m.accentColor = accentColor_;
     return m;
@@ -174,6 +358,10 @@ bool Model3DTheme::loadModelNow(const PngDecodeFn& decoder, std::string* outErro
         return false;
     }
     model_ = std::move(parsed);
+    bindClips();
+    materialRoles_.clear();
+    materialRoles_.reserve(model_.materials.size());
+    for (const auto& material : model_.materials) materialRoles_.push_back(classifyMaterial(material));
     loaded_ = !model_.submeshes.empty();
     restGlobalsValid_ = false;
     const size_t nBones = std::min<size_t>(64, model_.bones.size());
@@ -416,6 +604,7 @@ void Model3DTheme::update(const InputSnapshot& input, double dtRaw) {
     if (!loadAttempted_) loadModelNow(pngDecoder_);
     if (!initializedPos_) onMonitorChanged(monitorRect_, dpiScale_, cursorPos_);
 
+    const double previousActionStart = actionStart_;
     double nowMs = animTime_ * 1000.0;
     bool moved = (length2(input.delta) > 3.5f * dpiScale_ || input.speed > 55.0f * dpiScale_);
     if (gesture_.add(cursorPos_, nowMs)) {
@@ -423,14 +612,14 @@ void Model3DTheme::update(const InputSnapshot& input, double dtRaw) {
         if (gr.kind == GestureKind::HardShake && animTime_ >= gestureCooldown_) {
             activeAction_ = Model3DState::SpinFall;
             actionStart_ = animTime_;
-            actionUntil_ = animTime_ + 2.1;
+            actionUntil_ = animTime_ + actionDuration(activeAction_, 2.1f);
             gestureCooldown_ = animTime_ + 2.3;
             idleQuietSec_ = 0.0f;
             petFocusActive_ = false;
         } else if (gr.kind == GestureKind::SoftPet && animTime_ >= gestureCooldown_ && state_ != Model3DState::SpinFall) {
             activeAction_ = Model3DState::SoftPetDance;
             actionStart_ = animTime_;
-            actionUntil_ = animTime_ + 2.1;
+            actionUntil_ = animTime_ + actionDuration(activeAction_, 2.1f);
             gestureCooldown_ = animTime_ + 2.3;
             petFocusScreen_ = chaseOut_.position;
             petFocusActive_ = true;
@@ -441,19 +630,19 @@ void Model3DTheme::update(const InputSnapshot& input, double dtRaw) {
     if (input.shakeTriggered) {
         activeAction_ = Model3DState::SpinFall;
         actionStart_ = animTime_;
-        actionUntil_ = animTime_ + 2.1;
+        actionUntil_ = animTime_ + actionDuration(activeAction_, 2.1f);
         idleQuietSec_ = 0.0f;
         petFocusActive_ = false;
     } else if (input.leftClicked) {
         activeAction_ = Model3DState::ClickWave;
         actionStart_ = animTime_;
-        actionUntil_ = animTime_ + 0.95;
+        actionUntil_ = animTime_ + actionDuration(activeAction_, 0.95f);
         idleQuietSec_ = 0.0f;
         petFocusActive_ = false;
     } else if (input.rightClicked || input.middleClicked) {
         activeAction_ = Model3DState::SoftPetDance;
         actionStart_ = animTime_;
-        actionUntil_ = animTime_ + 1.5;
+        actionUntil_ = animTime_ + actionDuration(activeAction_, 1.5f);
         idleQuietSec_ = 0.0f;
     }
 
@@ -557,6 +746,7 @@ void Model3DTheme::update(const InputSnapshot& input, double dtRaw) {
         yawVel_ = chaseOut_.yawVel3D;
     }
 
+    advanceClip(dt, actionStart_ != previousActionStart);
     float airNorm = chaseOut_.airHeight / 92.0f;
     AnimPose3D live = evalPose(state_, animTime_, yaw_, chaseOut_.stridePhase,
                                chaseOut_.stateProgress, airNorm,
@@ -592,6 +782,7 @@ Model3DTheme::AnimPose3D Model3DTheme::evalPose(Model3DState st, float t, float 
     p.shadowAlpha = (shAlpha >= 0.0f) ? shAlpha : 1.0f;
 
     switch (st) {
+    case Model3DState::Count:
     case Model3DState::Idle:
         break;
     case Model3DState::Walk: {
@@ -860,9 +1051,44 @@ void Model3DTheme::buildBonePalette(const AnimPose3D& pose, std::array<float, 64
     }
 }
 
+// glTF morphs are additive in mesh space, before skinning. Preserve the original
+// mesh and its device cache entry whenever all weights on this primitive are zero.
+static void applyMorphTargets(const GlbSubmesh& mesh, const std::vector<float>& weights,
+                              gpu::GpuMesh3DSubmesh& draw) {
+    for (size_t k = 0; k < mesh.morphTargets.size(); ++k) {
+        const size_t offset = mesh.morphWeightOffset + k;
+        if (offset >= weights.size()) break;
+        const float w = weights[offset];
+        if (std::abs(w) < 1e-6f || !std::isfinite(w)) continue;
+        const auto& target = mesh.morphTargets[k];
+        if (target.positions.empty() && target.normals.empty()) continue;
+        if (!draw.morphedVertices) {
+            draw.morphedVertices = std::make_shared_for_overwrite<gpu::GpuVertex3D[]>(draw.vertCount);
+            std::copy(mesh.vertices.begin(), mesh.vertices.end(), draw.morphedVertices.get());
+            draw.verts = draw.morphedVertices.get();
+            draw.meshId = 0; // Use the transient upload path, never replace a cached bind pose.
+        }
+        if (target.positions.size() == draw.vertCount) {
+            for (size_t i = 0; i < draw.vertCount; ++i) {
+                auto& v = draw.morphedVertices[i];
+                const auto& d = target.positions[i];
+                v.px += w * d[0]; v.py += w * d[1]; v.pz += w * d[2];
+            }
+        }
+        if (target.normals.size() == draw.vertCount) {
+            for (size_t i = 0; i < draw.vertCount; ++i) {
+                auto& v = draw.morphedVertices[i];
+                const auto& d = target.normals[i];
+                v.nx += w * d[0]; v.ny += w * d[1]; v.nz += w * d[2];
+            }
+        }
+    }
+}
+
 void Model3DTheme::populateGpuScene(gpu::GpuFrameScene& outScene, const AnimPose3D& pose,
                                     int widthDip, int heightDip, Vec2 pivotDip,
-                                    float scale, float dpiScale) const {
+                                    float scale, float dpiScale, ClipFrame clip,
+                                    const GlbBlendFrom* outgoing) const {
     outScene.clear();
     if (!loaded_) return;
 
@@ -937,8 +1163,16 @@ void Model3DTheme::populateGpuScene(gpu::GpuFrameScene& outScene, const AnimPose
     cmd.rimColor[2] = lerpf(1.0f, accentColor_.b, 0.35f);
     cmd.globalAlpha = 1.0f;
     cmd.outlineScale = 1.0f;
-    buildBonePalette(pose, cmd.boneMatrices, cmd.boneCount);
+    const bool sampled = clip.index >= 0 &&
+        sampleGlbAnimation(model_, static_cast<size_t>(clip.index), clip.seconds, clip.loop,
+                           cmd.boneMatrices, cmd.boneCount, &morphWeights_, outgoing);
+    if (!sampled) buildBonePalette(pose, cmd.boneMatrices, cmd.boneCount);
 
+    // Vertices have already been normalized to unit height before hull expansion.
+    // Limit the stroke in physical pixels, independent of the GLB's source units.
+    const float stroke = clampf(0.0036f * pxPerUnit, 0.65f, 1.65f) / std::max(1.0f, pxPerUnit);
+    float faceThreshold = -1.0f;
+    bool mirrorU = false;
     cmd.submeshes.reserve(model_.submeshes.size());
     for (const auto& sm : model_.submeshes) {
         if (sm.vertices.empty() || sm.indices.empty()) continue;
@@ -948,13 +1182,17 @@ void Model3DTheme::populateGpuScene(gpu::GpuFrameScene& outScene, const AnimPose
         outSm.vertCount = static_cast<uint32_t>(sm.vertices.size());
         outSm.indices = sm.indices.data();
         outSm.indexCount = static_cast<uint32_t>(sm.indices.size());
+        applyMorphTargets(sm, sampled ? morphWeights_ : model_.defaultWeights, outSm);
         if (sm.materialIndex >= 0 && static_cast<size_t>(sm.materialIndex) < model_.materials.size()) {
             const GlbMaterial& mat = model_.materials[static_cast<size_t>(sm.materialIndex)];
             std::memcpy(outSm.baseColor, mat.baseColor, sizeof(outSm.baseColor));
             outSm.metallicHint = mat.metallicHint;
+            outSm.toonMaterial = materialRoles_[static_cast<size_t>(sm.materialIndex)];
             outSm.doubleSided = mat.doubleSided;
             outSm.alphaMask = mat.alphaMask;
-            outSm.outlineWidth = (mat.baseColor[3] < 0.95f) ? 0.0f : (0.0036f / std::max(0.01f, model_.scaleNorm));
+            outSm.alphaCutoff = clampf(mat.alphaCutoff, 0.0f, 1.0f);
+            const bool skipOutline = mat.baseColor[3] < 0.95f || outSm.toonMaterial == gpu::ToonMaterial::Eye;
+            outSm.outlineWidth = skipOutline ? 0.0f : stroke * (outSm.toonMaterial == gpu::ToonMaterial::Skin ? 0.75f : 1.0f);
             if (mat.textureIndex >= 0 && static_cast<size_t>(mat.textureIndex) < model_.textures.size()) {
                 const GlbTexture& tex = model_.textures[static_cast<size_t>(mat.textureIndex)];
                 outSm.baseColorTexId = tex.texId;
@@ -962,8 +1200,26 @@ void Model3DTheme::populateGpuScene(gpu::GpuFrameScene& outScene, const AnimPose
                 outSm.texW = tex.width;
                 outSm.texH = tex.height;
             }
+            if (mat.faceSdfTexture >= 0 && static_cast<size_t>(mat.faceSdfTexture) < model_.textures.size()) {
+                if (faceThreshold < 0.0f) {
+                    // The X and Z columns share a scale. Project onto them once for
+                    // both renderers. The authored mask assumes +Z front, +X light.
+                    const Vec3 light{cmd.lightDir[0], cmd.lightDir[1], cmd.lightDir[2]};
+                    const float lx = dot3(light, {cmd.model[0], cmd.model[1], cmd.model[2]});
+                    const float lz = dot3(light, {cmd.model[8], cmd.model[9], cmd.model[10]});
+                    faceThreshold = std::atan2(std::abs(lx), lz) / kPi;
+                    mirrorU = lx < 0.0f;
+                }
+                const auto& mask = model_.textures[static_cast<size_t>(mat.faceSdfTexture)];
+                outSm.faceSdfTexId = mask.texId;
+                outSm.faceSdfPixels = mask.pbgra.data();
+                outSm.faceSdfW = mask.width;
+                outSm.faceSdfH = mask.height;
+                outSm.faceSdfThreshold = faceThreshold;
+                outSm.faceSdfMirrorU = mirrorU;
+            }
         }
-        cmd.submeshes.push_back(outSm);
+        cmd.submeshes.push_back(std::move(outSm));
     }
     outScene.meshes3D.push_back(std::move(cmd));
 }
@@ -977,79 +1233,59 @@ void Model3DTheme::renderCpuFallback(Canvas2D& canvas, const AnimPose3D& pose,
         return;
     }
 
-    const float pxPerUnit = 104.0f * scale;
-    canvas.fillSoftShadowEllipse({pivotDip.x + 2.0f * scale, pivotDip.y + 1.5f * scale},
-                                 26.0f * scale * pose.shadowScale, 6.0f * scale * pose.shadowScale,
-                                 ColorF{0.12f, 0.12f, 0.20f, 0.20f * pose.shadowAlpha});
+    const int width = canvas.width(), height = canvas.height();
+    if (width <= 0 || height <= 0) return;
 
-    const float sq = clampf(pose.squash, 0.55f, 1.50f);
-    const float sqXZ = 1.0f / std::sqrt(sq);
-    Mat4 normT = mat4Translate(model_.centerOffsetX, model_.groundOffsetY, model_.centerOffsetZ);
-    Mat4 normS = mat4Scale(model_.scaleNorm, model_.scaleNorm, model_.scaleNorm);
-    Mat4 worldM = mat4Mul(mat4Translate(0.0f, pose.airLift, 0.0f),
-                  mat4Mul(mat4Translate(0.0f, 0.48f, 0.0f),
-                  mat4Mul(mat4EulerYXZ(pose.pitch, pose.yaw, pose.roll),
-                  mat4Mul(mat4Translate(0.0f, -0.48f, 0.0f),
-                  mat4Mul(mat4Scale(sqXZ, sq, sqXZ),
-                  mat4Mul(normS, normT))))));
+    // Use the live, blended pose (including gaze and inertia) and the same orthographic
+    // projection, material bindings and joint palette as the hardware path.
+    gpu::GpuFrameScene scene;
+    populateGpuScene(scene, pose, width, height, pivotDip * dpiScale, scale * dpiScale, 1.0f,
+                     clip_, outgoing_.weight > 0 ? &outgoing_ : nullptr);
+    for (const auto& sh : scene.shadows) {
+        canvas.fillSoftShadowEllipse({sh.centerX / dpiScale, sh.centerY / dpiScale},
+                                     sh.rx / dpiScale, sh.ry / dpiScale, {sh.r, sh.g, sh.b, sh.a});
+    }
 
-    struct Tri2D { float depth; Vec2 p[3]; ColorF col; };
-    std::vector<Tri2D> tris;
-    const Vec3 light = norm3({0.35f, 0.68f, 0.64f});
-
-    // Lightweight subsampled painter's fallback so CPU mode & self-test render real 3D form fast.
-    for (const auto& sm : model_.submeshes) {
-        const GlbMaterial* mat = (sm.materialIndex >= 0 && static_cast<size_t>(sm.materialIndex) < model_.materials.size())
-            ? &model_.materials[static_cast<size_t>(sm.materialIndex)] : nullptr;
-        const GlbTexture* tex = (mat && mat->textureIndex >= 0 && static_cast<size_t>(mat->textureIndex) < model_.textures.size())
-            ? &model_.textures[static_cast<size_t>(mat->textureIndex)] : nullptr;
-        const size_t triCount = sm.indices.size() / 3;
-        const size_t step = (triCount > 2400) ? (triCount / 1800) : 1;
-        for (size_t ti = 0; ti < triCount; ti += step) {
-            const uint32_t i0 = sm.indices[ti * 3 + 0];
-            const uint32_t i1 = sm.indices[ti * 3 + 1];
-            const uint32_t i2 = sm.indices[ti * 3 + 2];
-            if (i0 >= sm.vertices.size() || i1 >= sm.vertices.size() || i2 >= sm.vertices.size()) continue;
-            const auto& v0 = sm.vertices[i0];
-            const auto& v1 = sm.vertices[i1];
-            const auto& v2 = sm.vertices[i2];
-            Vec3 w0 = mat4TransformPoint(worldM, {v0.px, v0.py, v0.pz});
-            Vec3 w1 = mat4TransformPoint(worldM, {v1.px, v1.py, v1.pz});
-            Vec3 w2 = mat4TransformPoint(worldM, {v2.px, v2.py, v2.pz});
-            Vec3 n = norm3(cross3(w1 - w0, w2 - w0), {0, 0, 1});
-            if (mat && !mat->doubleSided && (n.y * kRigSE + n.z * kRigCE) < -0.05f) continue;
-
-            float tr = mat ? mat->baseColor[0] : 1.0f;
-            float tg = mat ? mat->baseColor[1] : 1.0f;
-            float tb = mat ? mat->baseColor[2] : 1.0f;
-            float ta = mat ? mat->baseColor[3] : 1.0f;
-            if (tex) {
-                float r, g, b;
-                float u = (v0.u + v1.u + v2.u) * (1.0f / 3.0f);
-                float v = (v0.v + v1.v + v2.v) * (1.0f / 3.0f);
-                float a = sampleTexBgraAsStraightRgba(*tex, u, v, r, g, b);
-                if (a < 0.35f) continue;
-                tr *= r; tg *= g; tb *= b; ta *= a;
+    const bool supersample = gpu::supersampleMesh(width, height);
+    Canvas2D scratch;
+    if (supersample) scratch.resize(width * 2, height * 2);
+    Canvas2D& target = supersample ? scratch : canvas;
+    std::vector<float> depth(size_t(target.width()) * target.height(), 1.0f);
+    std::vector<CpuMeshVertex> vertices;
+    for (const auto& cmd : scene.meshes3D) {
+        const auto& vp = cmd.viewProj;
+        const Vec3 view = norm3(cross3({vp[0], vp[4], vp[8]}, {vp[1], vp[5], vp[9]}));
+        const Vec3 light = norm3({cmd.lightDir[0], cmd.lightDir[1], cmd.lightDir[2]});
+        const Vec3 cameraUp = norm3({vp[1], vp[5], vp[9]}, {0, 1, 0});
+        const Vec3 modelUp = norm3({cmd.model[4], cmd.model[5], cmd.model[6]}, {0, 1, 0});
+        const ToonLighting lighting{light, view, norm3(view + light, light),
+                                    {cmd.rimColor[0], cmd.rimColor[1], cmd.rimColor[2]}, cameraUp, modelUp};
+        for (const auto& sm : cmd.submeshes) {
+            const float outlineWidth = sm.outlineWidth * cmd.outlineScale;
+            vertices.resize(sm.vertCount);
+            for (uint32_t i = 0; i < sm.vertCount; ++i) {
+                vertices[i] = projectVertex(sm.verts[i], cmd, float(target.width()), float(target.height()), outlineWidth);
             }
-            float shade = lerpf(0.72f, 1.05f, smoothstep(-0.08f, 0.12f, dot3(n, light)));
-            auto projPt = [&](Vec3 w) -> ProjPt {
-                return {pivotDip.x + w.x * pxPerUnit,
-                        pivotDip.y - (w.y * kRigCE - w.z * kRigSE) * pxPerUnit,
-                        w.z * kRigCE + w.y * kRigSE};
-            };
-            ProjPt q0 = projPt(w0), q1 = projPt(w1), q2 = projPt(w2);
-            tris.push_back({(q0.depth + q1.depth + q2.depth) * (1.0f / 3.0f),
-                            {{q0.x, q0.y}, {q1.x, q1.y}, {q2.x, q2.y}},
-                            ColorF{clampf(tr * shade, 0.0f, 1.0f),
-                                   clampf(tg * shade, 0.0f, 1.0f),
-                                   clampf(tb * shade, 0.0f, 1.0f), ta}});
+
+            // Inverted back-face hull, then toon fill, sharing depth across submeshes.
+            for (bool outline : {true, false}) {
+                if (outline && outlineWidth <= 1e-5f) continue;
+                for (size_t i = 0; i + 2 < sm.indexCount; i += 3) {
+                    const uint32_t* idx = sm.indices + i;
+                    if (idx[0] >= sm.vertCount || idx[1] >= sm.vertCount || idx[2] >= sm.vertCount) continue;
+                    const auto& a = vertices[idx[0]];
+                    const auto& b = vertices[idx[1]];
+                    const auto& c = vertices[idx[2]];
+                    rasterizeTriangle(target, depth, a, b, c, sm, lighting, cmd.globalAlpha, outline);
+                }
+            }
         }
     }
-    std::sort(tris.begin(), tris.end(), [](const Tri2D& a, const Tri2D& b) { return a.depth < b.depth; });
-    for (const auto& t : tris) {
-        Path2D p;
-        p.moveTo(t.p[0]); p.lineTo(t.p[1]); p.lineTo(t.p[2]); p.closePath();
-        canvas.fillPath(p, t.col);
+    if (supersample) {
+        canvas.pushTransform();
+        canvas.setTransform(Mat2D::identity());
+        canvas.drawPbgra(scratch.data(), scratch.width(), scratch.height(), {0, 0, float(width), float(height)});
+        canvas.popTransform();
     }
 }
 
@@ -1085,7 +1321,8 @@ bool Model3DTheme::buildGpuScene(gpu::GpuFrameScene& outScene, float dpiScale) {
     if (!loaded_ || !initializedPos_) return false;
     int side = std::clamp(static_cast<int>(std::ceil(196.0f * scale_)), 128, 896);
     const AnimPose3D& pose = poseHistInit_ ? currentPose_ : evalPose(state_, animTime_, yaw_, 0.0f, 0.5f, -1.0f, -1.0f, -1.0f);
-    populateGpuScene(outScene, pose, side, side, {side * 0.50f, side * 0.87f}, scale_, dpiScale);
+    populateGpuScene(outScene, pose, side, side, {side * 0.50f, side * 0.87f}, scale_, dpiScale,
+                     clip_, outgoing_.weight > 0 ? &outgoing_ : nullptr);
     return !outScene.meshes3D.empty();
 }
 
@@ -1094,7 +1331,8 @@ bool Model3DTheme::buildSampleScene(gpu::GpuFrameScene& outScene, Model3DState s
     outScene.clear();
     if (!loaded_) return false;
     AnimPose3D pose = evalPose(st, timeSec, yawRad, timeSec * 10.0f, 0.5f, (st == Model3DState::PounceAir) ? 0.28f : -1.0f, -1.0f, -1.0f, 0.0);
-    populateGpuScene(outScene, pose, sizeDip, sizeDip, {sizeDip * 0.50f, sizeDip * 0.86f}, scale, dpiScale);
+    populateGpuScene(outScene, pose, sizeDip, sizeDip, {sizeDip * 0.50f, sizeDip * 0.86f}, scale, dpiScale,
+                     clipFor(st, timeSec));
     return !outScene.meshes3D.empty();
 }
 

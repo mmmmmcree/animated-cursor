@@ -4,6 +4,7 @@
 #include "core/types.h"
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <type_traits>
 #include <vector>
 
@@ -111,6 +112,11 @@ struct GpuVertex3D {
 };
 static_assert(sizeof(GpuVertex3D) == 52, "GpuVertex3D layout mismatch");
 
+// Values are also read by kMesh3DToonPs via gParams1.z.
+enum class ToonMaterial : uint8_t {
+    Generic = 0, Skin = 1, Hair = 2, Eye = 3, Cloth = 4, Metal = 5
+};
+
 struct GpuMesh3DSubmesh {
     uint64_t meshId = 0;
     uint64_t baseColorTexId = 0;
@@ -124,8 +130,18 @@ struct GpuMesh3DSubmesh {
     float baseColor[4]{1.0f, 1.0f, 1.0f, 1.0f};
     float outlineWidth = 0.0045f;
     float metallicHint = 0.0f;
+    float alphaCutoff = 0.45f;
+    ToonMaterial toonMaterial = ToonMaterial::Generic;
     bool doubleSided = false;
     bool alphaMask = false;
+    // Optional directional face mask on UV0, using an opaque BGRA8 red channel.
+    bool faceSdfMirrorU = false;
+    float faceSdfThreshold = 0.0f;
+    uint64_t faceSdfTexId = 0;
+    const uint8_t* faceSdfPixels = nullptr;
+    int faceSdfW = 0, faceSdfH = 0;
+    // Only morphing primitives own vertex data. Copies of the frame share its lifetime.
+    std::shared_ptr<GpuVertex3D[]> morphedVertices;
 };
 
 struct GpuMesh3DCmd {
@@ -139,6 +155,10 @@ struct GpuMesh3DCmd {
     uint32_t boneCount = 0;
     std::vector<GpuMesh3DSubmesh> submeshes;
 };
+
+inline bool supersampleMesh(int width, int height) {
+    return width > 0 && height > 0 && width <= 384 && height <= 384;
+}
 
 struct GpuFloat4 {
     float x = 0.0f;

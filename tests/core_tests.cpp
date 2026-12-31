@@ -28,6 +28,7 @@
 #endif
 #include <windows.h>
 #endif
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -57,6 +58,8 @@ void check(bool cond, const char* expr, int line) {
 }
 
 #define EXPECT(expr) check((expr), #expr, __LINE__)
+
+#include "glb_sampler_tests.h"
 
 uint8_t pixelAlpha(const SpriteFrame& f, int x, int y) {
     if (x < 0 || y < 0 || x >= f.width || y >= f.height) return 0;
@@ -3976,6 +3979,188 @@ void testHumanoidGpuMesh2DAndFacialRig() {
     std::cout << "[PASS] testHumanoidGpuMesh2DAndFacialRig\n";
 }
 
+void testBlenderClipsAndMorphs() {
+    auto path = std::filesystem::path(__FILE__).parent_path().parent_path() / "samples" / "Orbit.glb";
+    if (!std::filesystem::exists(path)) path = "../samples/Orbit.glb";
+    Model3DTheme theme(path, "orbit", "Orbit", ColorF::fromHex(0x57E5D8), true);
+    ThemeRuntimeOptions opts{};
+    opts.pngDecoder = platform::decodePngBytes;
+    EXPECT(theme.initialize(opts));
+    const auto& model = theme.model();
+    EXPECT(theme.isLoaded() && model.hasSkin && model.animations.size() == 3);
+    if (!theme.isLoaded() || model.animations.size() != 3) return;
+
+    auto findClip = [&](std::string_view name) {
+        size_t i = 0;
+        while (i < model.animations.size() && model.animations[i].name != name) ++i;
+        EXPECT(i < model.animations.size());
+        return i;
+    };
+    const size_t idle = findClip("Idle"), run = findClip("Run"), click = findClip("Click");
+    std::array<float, 64 * 16> matrices{};
+    std::vector<float> weights;
+    uint32_t bones = 0;
+    auto sample = [&](size_t clip, float time, bool loop, const GlbBlendFrom* outgoing = nullptr) {
+        EXPECT(sampleGlbAnimation(model, clip, time, loop, matrices, bones, &weights, outgoing));
+        EXPECT(bones == 8 && !weights.empty());
+    };
+    sample(idle, 20.0f / 24, true);
+    EXPECT(std::any_of(weights.begin(), weights.end(), [](float w) { return w > 0.99f; }));
+    const GlbBlendFrom fromBlink{idle, 20.0f / 24, true, 0.25f};
+    sample(run, 0.1f, true, &fromBlink);
+    EXPECT(std::any_of(weights.begin(), weights.end(), [](float w) { return std::abs(w - 0.25f) < 0.001f; }));
+
+    gpu::GpuFrameScene scene;
+    const auto snapshot = [&](Model3DState state, float time) {
+        return theme.buildSampleScene(scene, state, 0, time, 196, 1.0f, 1.0f) && scene.meshes3D.size() == 1;
+    };
+    EXPECT(snapshot(Model3DState::Idle, 20.0f / 24));
+    if (scene.meshes3D.empty()) return;
+    bool morphed = false, eye = false, metal = false, cloth = false;
+    for (const auto& draw : scene.meshes3D.front().submeshes) {
+        if (draw.morphedVertices) {
+            EXPECT(draw.meshId == 0 && draw.verts == draw.morphedVertices.get());
+            morphed = true;
+        }
+        if (draw.toonMaterial == gpu::ToonMaterial::Eye) {
+            EXPECT(draw.outlineWidth == 0);
+            eye = true;
+        }
+        if (draw.toonMaterial == gpu::ToonMaterial::Metal) metal = true;
+        if (draw.toonMaterial == gpu::ToonMaterial::Cloth) cloth = true;
+    }
+    EXPECT(morphed && eye && metal && cloth);
+    EXPECT(snapshot(Model3DState::Idle, 0.0f));
+    for (const auto& draw : scene.meshes3D.front().submeshes) {
+        EXPECT(draw.meshId != 0 && !draw.morphedVertices);
+    }
+    sample(run, 0.20f, true);
+    EXPECT(snapshot(Model3DState::Walk, 0.20f)); // No Walk in this file, use Run.
+    EXPECT(scene.meshes3D.front().boneMatrices == matrices);
+    sample(click, 1.2f, false);
+    EXPECT(snapshot(Model3DState::ClickWave, 1.2f));
+    EXPECT(scene.meshes3D.front().boneMatrices == matrices);
+
+    InputSnapshot input{};
+    input.cursorPos = {500, 500};
+    theme.onMonitorChanged(input.monitorRect, 1.0f, input.cursorPos);
+    ChaseOutput chase{};
+    chase.position = input.cursorPos;
+    chase.atHome = true;
+    chase.facingYaw3D = 0;
+    theme.setExternalChaseOutput(chase);
+#ifdef _WIN32
+    auto dev = gpu::createPlatformGpuDevice();
+    EXPECT(dev && dev->isAvailable());
+#endif
+    Canvas2D sheet(4 * 196, 196);
+    fillBackdrop(sheet, ColorF::fromHex(0xEDF1FA));
+    int column = 0;
+    for (int frame = 0; frame < 110; ++frame) {
+        input.time = (frame + 1) / 60.0;
+        input.leftClicked = frame == 55;
+        if (frame == 94) {
+            chase.state = ChaseState::AccelerateRun;
+            chase.atHome = false;
+            theme.setExternalChaseOutput(chase);
+        }
+        theme.update(input, 1.0 / 60.0);
+        if (frame != 1 && frame != 49 && frame != 67 && frame != 106) continue;
+        EXPECT(theme.buildGpuScene(scene, 1.0f));
+        if (frame == 67 || frame == 106) {
+            sample(frame == 67 ? click : run, 0.20f, frame == 106);
+            const auto& live = scene.meshes3D.front().boneMatrices;
+            for (size_t i = 0; i < live.size(); ++i) EXPECT(std::abs(live[i] - matrices[i]) < 0.001f);
+        }
+        Canvas2D cpu(196, 196);
+        theme.renderCharacter(cpu, 1.0f);
+        EXPECT(cpu.computeStats(128).opaqueCount > 1800);
+#ifdef _WIN32
+        if (dev && dev->isAvailable()) {
+            Canvas2D gpuOut;
+            EXPECT(dev->renderSceneToCanvasForTest(scene, gpuOut, nullptr));
+            const double error = computeMeanAbsDiff(cpu, gpuOut);
+            std::cout << "[Orbit] frame=" << frame << " cpu_gpu_mad=" << error << "\n";
+            EXPECT(error < 0.65);
+        }
+#endif
+        const float x = column++ * 196.0f;
+        sheet.drawPbgra(cpu.data(), 196, 196, {x, -27, x + 196, 169});
+    }
+    EXPECT(sheet.savePng("sheet_orbit_clips.png"));
+    std::cout << "[PASS] testBlenderClipsAndMorphs\n";
+}
+
+void testToonFaceMaskAndScaling() {
+    // Provide a tiny red-channel mask via the decoder callback. Test both light
+    // directions and resizing through the supersampling threshold on one device.
+    std::vector<uint8_t> bytes;
+    EXPECT(buildProceduralTestGlb(bytes));
+    auto read32 = [&](size_t i) {
+        return uint32_t(bytes[i]) | uint32_t(bytes[i+1]) << 8 | uint32_t(bytes[i+2]) << 16 | uint32_t(bytes[i+3]) << 24;
+    };
+    auto write32 = [&](size_t i, uint32_t n) {
+        for (int j = 0; j < 4; ++j) bytes[i + j] = static_cast<uint8_t>(n >> (j * 8));
+    };
+    const uint32_t len = read32(12);
+    std::string json(bytes.begin() + 20, bytes.begin() + 20 + len);
+    const auto material = json.find(R"("materials":[{)");
+    EXPECT(material != std::string::npos);
+    if (material == std::string::npos) return;
+    json.replace(material, 14,
+        R"("images":[{"bufferView":0,"mimeType":"image/png"}],"textures":[{"source":0}],)"
+        R"("materials":[{"extras":{"faceSdfTexture":0},)");
+    while (json.size() % 4 != 0) json.push_back(' ');
+    bytes.erase(bytes.begin() + 20, bytes.begin() + 20 + len);
+    bytes.insert(bytes.begin() + 20, json.begin(), json.end());
+    write32(8, static_cast<uint32_t>(bytes.size()));
+    write32(12, static_cast<uint32_t>(json.size()));
+    const auto path = std::filesystem::temp_directory_path() / "ac_toon_mask.glb";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    }
+    ThemeRuntimeOptions opts;
+    opts.pngDecoder = [](const uint8_t*, size_t, int& w, int& h, std::vector<uint8_t>& px) {
+        w = 2; h = 1;
+        px = {0, 0, 0, 255, 0, 0, 255, 255};
+        return true;
+    };
+    Model3DTheme theme(path);
+    EXPECT(theme.initialize(opts));
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    EXPECT(theme.isLoaded());
+    if (!theme.isLoaded()) return;
+    gpu::GpuFrameScene scene;
+    EXPECT(theme.buildSampleScene(scene, Model3DState::Idle, 0, 0, 196, 1, 1));
+    const auto& face = scene.meshes3D.front().submeshes.front();
+    EXPECT(face.toonMaterial == gpu::ToonMaterial::Skin && face.faceSdfTexId != 0);
+    const bool initialSide = face.faceSdfMirrorU;
+    EXPECT(theme.buildSampleScene(scene, Model3DState::Idle, kPi / 2, 0, 196, 1, 1));
+    EXPECT(scene.meshes3D.front().submeshes.front().faceSdfMirrorU != initialSide);
+#ifdef _WIN32
+    auto dev = gpu::createPlatformGpuDevice();
+    EXPECT(dev && dev->isAvailable());
+    if (!dev || !dev->isAvailable()) return;
+    theme.onMonitorChanged({0,0,1920,1080}, 1.0f, {360,300});
+    for (float dpi : {1.0f, 1.75f, 2.0f, 1.0f}) {
+        EXPECT(theme.buildGpuScene(scene, dpi));
+        Canvas2D cpu(scene.widthPx, scene.heightPx), gpuOut;
+        theme.renderCharacter(cpu, dpi);
+        EXPECT(dev->renderSceneToCanvasForTest(scene, gpuOut, nullptr));
+        EXPECT(computeMeanAbsDiff(cpu, gpuOut) < 0.65);
+        const auto shaded = gpuOut.pixelHash();
+        auto& sm = scene.meshes3D.front().submeshes.front();
+        sm.faceSdfTexId = 0;
+        sm.faceSdfPixels = nullptr;
+        EXPECT(dev->renderSceneToCanvasForTest(scene, gpuOut, nullptr));
+        EXPECT(shaded != gpuOut.pixelHash());
+    }
+#endif
+    std::cout << "[PASS] testToonFaceMaskAndScaling\n";
+}
+
 void testGlbLoaderAndD3D12Mesh3DToon() {
     // 1. Procedural rigged GLB v2 sanity test
     std::vector<uint8_t> testGlbBytes;
@@ -4031,15 +4216,39 @@ void testGlbLoaderAndD3D12Mesh3DToon() {
     EXPECT(m3d.initialize(opts));
     EXPECT(m3d.isLoaded());
     m3d.onMonitorChanged(RectI{0, 0, 1920, 1080}, 1.0f, {500.0f, 500.0f});
-    {
-        Canvas2D cpuC(196, 196);
-        m3d.renderCharacter(cpuC, 1.0f);
-        EXPECT(cpuC.computeStats(24).opaqueCount > 500);
-    }
-
 #ifdef _WIN32
     auto gpuDev = gpu::createPlatformGpuDevice();
     EXPECT(gpuDev != nullptr && gpuDev->isAvailable());
+#endif
+    // The live pose includes the head joint's gaze. Compare the same pose on both paths,
+    // including the silhouette and internal occlusion edges of the two intersecting boxes.
+    InputSnapshot input{};
+    input.cursorPos = {500.0f, 500.0f};
+    const auto layer = m3d.characterLayerRequest();
+    uint64_t idleHash = 0;
+    for (int frame = 0; frame <= 30; ++frame) {
+        input.time = (frame + 1) / 60.0;
+        input.delta = frame > 5 ? Vec2{14.0f, -2.0f} : Vec2{};
+        input.cursorPos = input.cursorPos + input.delta;
+        input.velocity = input.delta * 60.0f;
+        input.speed = length2(input.velocity);
+        m3d.update(input, 1.0 / 60.0);
+        if (frame != 5 && frame != 30) continue;
+        Canvas2D cpuC(layer.width, layer.height);
+        m3d.renderCharacter(cpuC, 1.0f);
+        EXPECT(cpuC.computeStats(128).opaqueCount > 500);
+        if (frame == 5) idleHash = cpuC.pixelHash();
+        else EXPECT(cpuC.pixelHash() != idleHash);
+#ifdef _WIN32
+        gpu::GpuFrameScene scene;
+        EXPECT(m3d.buildGpuScene(scene, 1.0f));
+        Canvas2D gpuC;
+        EXPECT(gpuDev->renderSceneToCanvasForTest(scene, gpuC, nullptr));
+        EXPECT(computeMeanAbsDiff(cpuC, gpuC) < 0.5);
+#endif
+    }
+
+#ifdef _WIN32
     const int cw = 196;
     uint64_t angleHashes[4]{};
     for (int i = 0; i < 4; ++i) {
@@ -4111,6 +4320,9 @@ int main() {
     testDogBreedsAndMotion();
     testDogGpuSdf3DAndParity();
     testHumanoidGpuMesh2DAndFacialRig();
+    testGlbAnimationSampler();
+    testToonFaceMaskAndScaling();
+    testBlenderClipsAndMorphs();
     testGlbLoaderAndD3D12Mesh3DToon();
     testD3D12OverlayClickThrough();
 

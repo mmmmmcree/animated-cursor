@@ -8,6 +8,7 @@
 # Binary files
 *.png binary
 *.blend binary
+*.glb binary
 *.ico binary
 *.icns binary
 *.ani binary

@@ -31,6 +31,7 @@ struct GlbMaterial {
     std::string name;
     float baseColor[4]{1.0f, 1.0f, 1.0f, 1.0f};
     int textureIndex = -1;
+    int faceSdfTexture = -1; // Optional extras.faceSdfTexture, opaque red channel on UV0.
     bool alphaMask = false;
     float alphaCutoff = 0.45f;
     bool doubleSided = false;
@@ -44,11 +45,51 @@ struct GlbTexture {
     uint64_t texId = 0;
 };
 
+struct GlbMorphTarget {
+    // Deltas in the same space as the base vertices. Missing attributes are empty.
+    std::vector<std::array<float, 3>> positions;
+    std::vector<std::array<float, 3>> normals;
+};
+
 struct GlbSubmesh {
     uint64_t meshId = 0;
     int materialIndex = 0;
     std::vector<gpu::GpuVertex3D> vertices;
     std::vector<uint32_t> indices;
+    size_t morphWeightOffset = 0;
+    std::vector<GlbMorphTarget> morphTargets;
+};
+
+enum class GlbAnimationPath : uint8_t { Translation, Rotation, Scale, Weights };
+enum class GlbInterpolation : uint8_t { Step, Linear, CubicSpline };
+
+struct GlbAnimationChannel {
+    int nodeIndex = -1;  // Original glTF node, not the skin joint ordinal.
+    GlbAnimationPath path = GlbAnimationPath::Translation;
+    GlbInterpolation interpolation = GlbInterpolation::Linear;
+    std::vector<float> times;
+    // CUBICSPLINE stores [in tangent, value, out tangent] per key.
+    std::vector<float> values;
+};
+
+struct GlbAnimation {
+    std::string name;
+    float durationSec = 0.0f;
+    std::vector<GlbAnimationChannel> channels;
+};
+
+// Depth-first order, including non-joint ancestors such as Blender's Armature.
+struct GlbAnimationNode {
+    int nodeIndex = -1;
+    int boneIndex = -1;
+    int rigidBoneIndex = -1;
+    size_t depth = 0;
+    size_t morphWeightOffset = 0;
+    size_t morphWeightCount = 0;
+    std::array<float, 3> translation{};
+    std::array<float, 4> rotation{0, 0, 0, 1};
+    std::array<float, 3> scale{1, 1, 1};
+    std::array<float, 16> localMatrix{};
 };
 
 struct GlbHumanoidMap {
@@ -90,7 +131,23 @@ struct GlbModel {
     float centerOffsetX = 0.0f;
     float centerOffsetZ = 0.0f;
     bool hasSkin = false;
+    std::vector<GlbAnimation> animations;
+    std::vector<GlbAnimationNode> animationNodes;
+    std::vector<float> defaultWeights;
 };
+
+struct GlbBlendFrom {
+    size_t clipIndex = 0;
+    float timeSec = 0;
+    bool loop = false;
+    float weight = 0; // 1 selects this outgoing clip, 0 selects the incoming clip.
+};
+
+// Samples authored local TRS, returning column-major world * inverse bind matrices.
+// Optional weights share GlbModel::defaultWeights' layout and reuse caller storage.
+bool sampleGlbAnimation(const GlbModel& model, size_t clipIndex, float timeSec, bool loop,
+                        std::array<float, 64 * 16>& outBones, uint32_t& outCount,
+                        std::vector<float>* outWeights = nullptr, const GlbBlendFrom* blendFrom = nullptr);
 
 bool loadGlbFromMemory(const uint8_t* data, size_t size, const PngDecodeFn& decodeFn,
                        GlbModel& outModel, std::string* outError = nullptr);

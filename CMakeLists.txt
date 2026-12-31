@@ -63,6 +63,7 @@ add_library(cursor_themes STATIC
     src/themes/humanoid/humanoid_theme.cpp
     src/themes/humanoid/humanoid_catalog.cpp
     src/themes/model3d/model3d_theme.cpp
+    src/themes/model3d/model3d_clips.cpp
     src/themes/agents/agent_theme.cpp
     src/themes/ani_anime/ani_anime_theme.cpp
     src/themes/toothless/toothless_theme.cpp

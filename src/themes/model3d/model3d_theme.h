@@ -35,7 +35,8 @@ enum class Model3DState : uint8_t {
     SpinFall,
     ClickWave,
     Roll,
-    WheelSpin
+    WheelSpin,
+    Count
 };
 
 // Cat-grade 3D skeletal companion theme driven by any glTF 2.0 .glb / .vrm asset.
@@ -83,6 +84,16 @@ public:
     bool isBusy() const;
 
 private:
+    struct ClipFrame {
+        int index = -1;
+        float seconds = 0;
+        bool loop = false;
+    };
+    void bindClips();
+    ClipFrame clipFor(Model3DState state, float seconds) const;
+    void advanceClip(float dt, bool restart);
+    float actionDuration(Model3DState state, float fallback) const;
+
     struct AnimPose3D {
         float yaw = -45.0f * (kPi / 180.0f);
         float pitch = 0.0f;
@@ -125,7 +136,8 @@ private:
                           uint32_t& outCount) const;
     void populateGpuScene(gpu::GpuFrameScene& outScene, const AnimPose3D& pose,
                           int widthDip, int heightDip, Vec2 pivotDip,
-                          float scale, float dpiScale) const;
+                          float scale, float dpiScale, ClipFrame clip,
+                          const GlbBlendFrom* outgoing = nullptr) const;
     void renderCpuFallback(Canvas2D& canvas, const AnimPose3D& pose,
                            Vec2 pivotDip, float scale, float dpiScale) const;
     void startState(Model3DState next, float dur);
@@ -138,6 +150,13 @@ private:
     PngDecodeFn pngDecoder_;
 
     GlbModel model_;
+    std::array<int, static_cast<size_t>(Model3DState::Count)> clips_{};
+    ClipFrame clip_{};
+    GlbBlendFrom outgoing_{};
+    float crossfadeTime_ = 0.0f;
+    float crossfadeDuration_ = 0.0f;
+    mutable std::vector<float> morphWeights_;
+    std::vector<gpu::ToonMaterial> materialRoles_;
     std::array<std::array<float, 16>, 64> restGlobals_{};
     std::array<std::array<float, 9>, 64> restRot3_{};
     float armSideSignL_ = 1.0f;
